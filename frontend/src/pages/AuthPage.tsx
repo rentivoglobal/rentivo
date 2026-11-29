@@ -238,10 +238,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     if (res.success) {
       setSignupSuccess(true);
       setTimeout(() => {
-        if (res.needsConfirmation) {
-          navigate(`/verify?email=${encodeURIComponent(email.trim().toLowerCase())}&type=signup&role=${signupRole}`);
-          return;
-        }
         if (signupRole === 'renter') {
           navigate('/onboarding/renter');
           return;

@@ -131,7 +131,8 @@ export const authService = {
       };
       users[user.id] = user;
       localStore.saveUsers(users);
-      return { success: true, needsConfirmation: true };
+      localStore.setSession(user);
+      return { success: true, needsConfirmation: false, user };
     }
     if (!supabase) return { success: false, error: 'Authentication is not configured.' };
 
@@ -180,12 +181,41 @@ export const authService = {
         return { success: false, error: errorMsg || signUpErr.message || 'Failed to create account.' };
       }
 
-      return { success: true, needsConfirmation: true };
+      const loginAttempt = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password: input.password || ''
+      });
+      if (loginAttempt.data.session?.user) {
+        const profile = await fetchProfile(loginAttempt.data.session.user.id);
+        if (profile && (profile.role === 'tenant' || profile.role === 'business_renter')) {
+          void renterProfileService.syncGuestProfile(profile.id);
+        }
+        return { success: true, needsConfirmation: false, user: profile || undefined };
+      }
+      return {
+        success: false,
+        error: 'Account created, but email confirmation is still enabled. Disable email confirmation for signup in Supabase Auth settings.'
+      };
     }
 
-    // If email confirmation is required (Supabase returns session: null)
+    // Email confirmation is disabled. A sessionless signup indicates the
+    // hosted Auth setting has not been updated.
     if (signUpData?.user && !signUpData.session) {
-      return { success: true, needsConfirmation: true };
+      const loginAttempt = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password: input.password || ''
+      });
+      if (loginAttempt.data.session?.user) {
+        const profile = await fetchProfile(loginAttempt.data.session.user.id);
+        if (profile && (profile.role === 'tenant' || profile.role === 'business_renter')) {
+          void renterProfileService.syncGuestProfile(profile.id);
+        }
+        return { success: true, needsConfirmation: false, user: profile || undefined };
+      }
+      return {
+        success: false,
+        error: 'Account created, but email confirmation is still enabled. Disable email confirmation for signup in Supabase Auth settings.'
+      };
     }
 
     // If confirmation was disabled or session was established immediately
@@ -197,7 +227,7 @@ export const authService = {
       return { success: true, needsConfirmation: false, user: profile || undefined };
     }
 
-    return { success: true, needsConfirmation: true };
+    return { success: true, needsConfirmation: false };
   },
 
   async verifySignupCode(email: string, token: string): Promise<{ success: boolean; user?: User; error?: string }> {
