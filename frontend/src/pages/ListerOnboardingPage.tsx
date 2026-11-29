@@ -43,8 +43,6 @@ export const ListerOnboardingPage: React.FC = () => {
     );
   });
 
-  const [contactError, setContactError] = useState<string | null>(null);
-
   // Step 3: Bank check states
   const [isCheckingBank, setIsCheckingBank] = useState<boolean>(false);
   const [bankCheckError, setBankCheckError] = useState<string | null>(null);
@@ -95,20 +93,6 @@ export const ListerOnboardingPage: React.FC = () => {
     return updated;
   };
 
-  const handleContinueToBank = async () => {
-    if (!data.phone || data.phone.trim().length < 10) {
-      setContactError('Please enter a valid Nigerian phone number (e.g. 08012345678).');
-      return;
-    }
-    setContactError(null);
-    await handleSavePartial({
-      phone: data.phone.trim(),
-      whatsapp: (data.whatsapp || data.phone).trim(),
-      userEmail: (data.userEmail || user?.email || '').trim()
-    });
-    setCurrentStep(3);
-  };
-
   // Step 3 Bank Check
   const handlePerformBankCheck = async () => {
     if (!data.bankName) {
@@ -143,7 +127,7 @@ export const ListerOnboardingPage: React.FC = () => {
         trustLevel: res.matched ? 1 : 1
       });
 
-      setCurrentStep(4);
+      setCurrentStep(3);
     } catch (err: any) {
       setBankCheckError(err?.message || 'Could not verify account name with bank.');
     } finally {
@@ -263,7 +247,7 @@ export const ListerOnboardingPage: React.FC = () => {
               <div className={`lister-onb-trust-bar ${data.bankMatched || isComplete ? 'done' : 'active'}`} />
               <div
                 className={`lister-onb-trust-bar ${
-                  isComplete || data.trustLevel >= 2 ? 'done' : currentStep >= 5 ? 'active' : ''
+                  isComplete || data.trustLevel >= 2 ? 'done' : currentStep >= 4 ? 'active' : ''
                 }`}
               />
               <div className="lister-onb-trust-bar" title="Level 3: In-person physical verification visit" />
@@ -295,8 +279,8 @@ export const ListerOnboardingPage: React.FC = () => {
                 {getStepStatus(2) === 'done' ? <Check size={14} /> : '2'}
               </div>
               <div className="lister-onb-step-text">
-                <strong>Contact Details</strong>
-                <span>Phone, WhatsApp and email</span>
+                <strong>Bank Name Match</strong>
+                <span>Official NUBAN identity check</span>
               </div>
             </div>
 
@@ -305,8 +289,8 @@ export const ListerOnboardingPage: React.FC = () => {
                 {getStepStatus(3) === 'done' ? <Check size={14} /> : '3'}
               </div>
               <div className="lister-onb-step-text">
-                <strong>Bank Name Match</strong>
-                <span>Official NUBAN identity check</span>
+                <strong>Account Validation</strong>
+                <span>Review matching status</span>
               </div>
             </div>
 
@@ -315,24 +299,14 @@ export const ListerOnboardingPage: React.FC = () => {
                 {getStepStatus(4) === 'done' ? <Check size={14} /> : '4'}
               </div>
               <div className="lister-onb-step-text">
-                <strong>Account Validation</strong>
-                <span>Review matching status</span>
-              </div>
-            </div>
-
-            <div className="lister-onb-step-item">
-              <div className={`lister-onb-step-dot ${getStepStatus(5)}`}>
-                {getStepStatus(5) === 'done' ? <Check size={14} /> : '5'}
-              </div>
-              <div className="lister-onb-step-text">
                 <strong>Address & Residence</strong>
                 <span>Ibadan residential details</span>
               </div>
             </div>
 
             <div className="lister-onb-step-item">
-              <div className={`lister-onb-step-dot ${getStepStatus(6)}`}>
-                {getStepStatus(6) === 'done' ? <Check size={14} /> : '6'}
+              <div className={`lister-onb-step-dot ${getStepStatus(5)}`}>
+                {getStepStatus(5) === 'done' ? <Check size={14} /> : '5'}
               </div>
               <div className="lister-onb-step-text">
                 <strong>Right to Let</strong>
@@ -494,7 +468,7 @@ export const ListerOnboardingPage: React.FC = () => {
             /* STEP 1: WELCOME & ROLE */
             <>
               <div className="lister-onb-stage-header">
-                <span className="lister-onb-stage-pill">Step 1 of 6 · Welcome</span>
+                <span className="lister-onb-stage-pill">Step 1 of 5 · Welcome</span>
                 <h1 className="lister-onb-stage-h1">
                   Welcome, {user?.name?.split(' ')[0] || 'Lister'}. Let's get you ready to list.
                 </h1>
@@ -564,100 +538,16 @@ export const ListerOnboardingPage: React.FC = () => {
                     setCurrentStep(2);
                   }}
                 >
-                  Continue to Contact Details
-                  <ArrowRight size={16} />
-                </button>
-              </div>
-            </>
-          ) : currentStep === 2 ? (
-            /* STEP 2: CONTACT DETAILS */
-            <>
-              <div className="lister-onb-stage-header">
-                <span className="lister-onb-stage-pill">Step 2 of 6 · Contact Details</span>
-                <h1 className="lister-onb-stage-h1">Add your contact details</h1>
-                <p className="lister-onb-stage-sub">
-                  Renters and Rentivo field inspectors reach you on this number to confirm viewing appointments and property availability.
-                </p>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                <div className="lister-onb-field">
-                  <label className="lister-onb-label">
-                    <span>Phone Number</span>
-                    <span className="lister-onb-label-hint">Nigerian mobile line</span>
-                  </label>
-                  <input
-                    type="tel"
-                    className="lister-onb-input"
-                    placeholder="0803 000 0000"
-                    value={data.phone}
-                    onChange={(e) => {
-                      setData({ ...data, phone: e.target.value, whatsapp: data.whatsapp || e.target.value });
-                      setContactError(null);
-                    }}
-                  />
-                </div>
-
-                <div className="lister-onb-field">
-                  <label className="lister-onb-label">
-                    <span>WhatsApp Number</span>
-                    <span className="lister-onb-label-hint">For instant booking alerts</span>
-                  </label>
-                  <input
-                    type="tel"
-                    className="lister-onb-input"
-                    placeholder="Same as mobile phone"
-                    value={data.whatsapp}
-                    onChange={(e) => setData({ ...data, whatsapp: e.target.value })}
-                  />
-                </div>
-
-                <div className="lister-onb-field">
-                  <label className="lister-onb-label">
-                    <span>Account Email</span>
-                    <span className="lister-onb-label-hint">For account and booking updates</span>
-                  </label>
-                  <input
-                    type="email"
-                    className="lister-onb-input"
-                    placeholder="name@example.com"
-                    value={data.userEmail || user?.email || ''}
-                    onChange={(e) => setData({ ...data, userEmail: e.target.value })}
-                  />
-                </div>
-
-                {contactError && (
-                  <div style={{ color: '#D32F2F', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <AlertTriangle size={15} />
-                    {contactError}
-                  </div>
-                )}
-              </div>
-
-              <div className="lister-onb-actions">
-                <button
-                  type="button"
-                  className="lister-onb-btn lister-onb-btn-subtle"
-                  onClick={() => setCurrentStep(1)}
-                >
-                  <ArrowLeft size={16} />
-                  Back
-                </button>
-                <button
-                  type="button"
-                  className="lister-onb-btn lister-onb-btn-primary"
-                  onClick={() => void handleContinueToBank()}
-                >
                   Continue to Bank Verification
                   <ArrowRight size={16} />
                 </button>
               </div>
             </>
-          ) : currentStep === 3 ? (
-            /* STEP 3: BANK CHECK */
+          ) : currentStep === 2 ? (
+            /* STEP 2: BANK CHECK */
             <>
               <div className="lister-onb-stage-header">
-                <span className="lister-onb-stage-pill">Step 3 of 6 · Bank Identity Check</span>
+                <span className="lister-onb-stage-pill">Step 2 of 5 · Bank Identity Check</span>
                 <h1 className="lister-onb-stage-h1">Check your name with your bank</h1>
                 <p className="lister-onb-stage-sub">
                   Renters trust listers whose registered name matches a valid Nigerian bank account. We query your bank once to resolve the account name.
@@ -726,7 +616,7 @@ export const ListerOnboardingPage: React.FC = () => {
                 <button
                   type="button"
                   className="lister-onb-btn lister-onb-btn-subtle"
-                  onClick={() => setCurrentStep(2)}
+                  onClick={() => setCurrentStep(1)}
                 >
                   <ArrowLeft size={16} />
                   Back
@@ -751,11 +641,11 @@ export const ListerOnboardingPage: React.FC = () => {
                 </button>
               </div>
             </>
-          ) : currentStep === 4 ? (
-            /* STEP 4: NAME MATCH RESULT */
+          ) : currentStep === 3 ? (
+            /* STEP 3: NAME MATCH RESULT */
             <>
               <div className="lister-onb-stage-header">
-                <span className="lister-onb-stage-pill">Step 4 of 6 · Identity Resolution</span>
+                <span className="lister-onb-stage-pill">Step 3 of 5 · Identity Resolution</span>
                 <h1 className="lister-onb-stage-h1">
                   {matchResult?.matched ? 'Name matched! You are contactable.' : 'Review Account Name'}
                 </h1>
@@ -810,7 +700,7 @@ export const ListerOnboardingPage: React.FC = () => {
                 <button
                   type="button"
                   className="lister-onb-btn lister-onb-btn-secondary"
-                  onClick={() => setCurrentStep(3)}
+                  onClick={() => setCurrentStep(2)}
                 >
                   Use Different Account
                 </button>
@@ -819,7 +709,7 @@ export const ListerOnboardingPage: React.FC = () => {
                   className="lister-onb-btn lister-onb-btn-primary"
                   onClick={async () => {
                     await handleSavePartial({ bankMatched: true, trustLevel: 1 });
-                    setCurrentStep(5);
+                    setCurrentStep(4);
                   }}
                 >
                   {matchResult?.matched ? 'Continue to Residential Address' : 'Yes, This Is My Account'}
@@ -827,11 +717,11 @@ export const ListerOnboardingPage: React.FC = () => {
                 </button>
               </div>
             </>
-          ) : currentStep === 5 ? (
-            /* STEP 5: RESIDENTIAL ADDRESS & UTILITY BILL */
+          ) : currentStep === 4 ? (
+            /* STEP 4: RESIDENTIAL ADDRESS & UTILITY BILL */
             <>
               <div className="lister-onb-stage-header">
-                <span className="lister-onb-stage-pill">Step 5 of 6 · Level 2 Trust Progression</span>
+                <span className="lister-onb-stage-pill">Step 4 of 5 · Level 2 Trust Progression</span>
                 <h1 className="lister-onb-stage-h1">Where are you based in Ibadan?</h1>
                 <p className="lister-onb-stage-sub">
                   Providing your residence or office address unlocks Level 2 Trust. Renters feel safe knowing their host is locally rooted.
@@ -1008,7 +898,7 @@ export const ListerOnboardingPage: React.FC = () => {
                 <button
                   type="button"
                   className="lister-onb-btn lister-onb-btn-subtle"
-                  onClick={() => setCurrentStep(4)}
+                  onClick={() => setCurrentStep(3)}
                 >
                   <ArrowLeft size={16} />
                   Back
@@ -1022,7 +912,7 @@ export const ListerOnboardingPage: React.FC = () => {
                       utilityBill: data.utilityBill,
                       trustLevel: 2
                     });
-                    setCurrentStep(6);
+                    setCurrentStep(5);
                   }}
                 >
                   Continue to Right to Let
@@ -1031,10 +921,10 @@ export const ListerOnboardingPage: React.FC = () => {
               </div>
             </>
           ) : (
-            /* STEP 6: RIGHT TO LET & FINAL DECLARATION */
+            /* STEP 5: RIGHT TO LET & FINAL DECLARATION */
             <>
               <div className="lister-onb-stage-header">
-                <span className="lister-onb-stage-pill">Step 6 of 6 · Right to Let</span>
+                <span className="lister-onb-stage-pill">Step 5 of 5 · Right to Let</span>
                 <h1 className="lister-onb-stage-h1">Authority Declaration & Commitment</h1>
                 <p className="lister-onb-stage-sub">
                   Rentivo requires legal certification that you are authorized to list, market, or execute tenancy agreements for your properties.
@@ -1105,7 +995,7 @@ export const ListerOnboardingPage: React.FC = () => {
                 <button
                   type="button"
                   className="lister-onb-btn lister-onb-btn-subtle"
-                  onClick={() => setCurrentStep(5)}
+                  onClick={() => setCurrentStep(4)}
                 >
                   <ArrowLeft size={16} />
                   Back
