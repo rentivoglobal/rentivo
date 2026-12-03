@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Lock, CheckCircle2, AlertCircle, Eye, EyeOff, ArrowRight, ArrowLeft, ShieldCheck, RefreshCw } from 'lucide-react';
+import { Lock, CheckCircle2, AlertCircle, Eye, EyeOff, ArrowRight, ArrowLeft, ShieldCheck } from 'lucide-react';
 import { authService } from '../services/authService';
 
 interface ResetPasswordPageProps {
@@ -22,41 +22,56 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
   const [success, setSuccess] = useState(false);
   const [sessionChecked, setSessionChecked] = useState(false);
   const [hasValidSession, setHasValidSession] = useState(true);
+  const [sessionCheckError, setSessionCheckError] = useState<string | null>(null);
 
-  // Validate recovery session or token presence on mount
   useEffect(() => {
+    let active = true;
     const checkSession = async () => {
-      const isValid = await authService.hasActiveRecoverySession();
-      setHasValidSession(isValid);
-      setSessionChecked(true);
+      try {
+        const isValid = await authService.hasActiveRecoverySession();
+        if (active) setHasValidSession(isValid);
+      } catch (err) {
+        if (active) {
+          setHasValidSession(false);
+          setSessionCheckError(err instanceof Error ? err.message : 'Could not verify this reset link.');
+        }
+      } finally {
+        if (active) setSessionChecked(true);
+      }
     };
     void checkSession();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Password rules validation
   const hasMinLength = password.length >= 8;
-  const hasNumber = /\d/.test(password);
-  const hasUpper = /[A-Z]/.test(password);
   const passwordsMatch = password === confirmPassword && password.length > 0;
-  const isFormValid = hasMinLength && hasNumber && passwordsMatch;
+  const isFormValid = hasMinLength && passwordsMatch;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
     if (!isFormValid) {
-      setError('Please ensure your password meets all strength requirements and passwords match.');
+      setError('Use at least 8 characters and make sure both password fields match.');
       return;
     }
 
     setLoading(true);
-    const result = await authService.updatePassword(password);
-    setLoading(false);
-    if (!result.success) {
-      setError(result.error || 'Could not update password.');
-      return;
+    try {
+      const result = await authService.updatePassword(password);
+      if (!result.success) {
+        setError(result.error || 'Could not update password.');
+        return;
+      }
+      setSuccess(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update password. Please try again.');
+    } finally {
+      setLoading(false);
     }
-    setSuccess(true);
   };
 
   return (
@@ -144,15 +159,15 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
             </div>
 
             <h2 style={{ fontSize: '20px', fontWeight: 800, color: '#000052', margin: '0 0 8px' }}>
-              Reset Link Expired or Invalid
+              {sessionCheckError ? 'Could Not Verify Reset Link' : 'Reset Link Expired or Invalid'}
             </h2>
             <p style={{ fontSize: '13.5px', color: '#64748B', lineHeight: 1.6, margin: '0 0 24px' }}>
-              For your account security, password reset links can only be used once and expire after 1 hour.
+              {sessionCheckError || 'This password reset link is invalid or has expired. Request a new link to continue.'}
             </p>
 
             <button
               type="button"
-              onClick={() => navigate('/login')}
+              onClick={() => navigate('/forgot-password')}
               style={{
                 width: '100%',
                 backgroundColor: '#000052',
@@ -169,7 +184,7 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
                 gap: '8px'
               }}
             >
-              <span>Request New Reset Link</span>
+              <span>Request a New Reset Link</span>
               <ArrowRight size={14} />
             </button>
           </div>
@@ -335,10 +350,6 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: hasMinLength ? '#16794A' : '#94A3B8', marginBottom: '3px' }}>
                   <ShieldCheck size={13} />
                   <span>At least 8 characters</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: hasNumber ? '#16794A' : '#94A3B8', marginBottom: '3px' }}>
-                  <ShieldCheck size={13} />
-                  <span>Contains at least one number</span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: passwordsMatch ? '#16794A' : '#94A3B8' }}>
                   <ShieldCheck size={13} />

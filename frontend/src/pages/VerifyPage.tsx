@@ -210,16 +210,20 @@ export const VerifyPage: React.FC<VerifyPageProps> = ({
         }
 
         if (verifyType === 'signup') {
-          // If renter signup -> redirect immediately to renter onboarding!
-          if (initialRole === 'renter' || res.user?.role === 'tenant' || res.user?.role === 'business_renter') {
+          if (res.user?.role === 'tenant' || res.user?.role === 'business_renter') {
             navigate('/onboarding/renter', { replace: true });
             return;
           }
-          // If lister signup -> redirect to lister onboarding (mandatory verification)
-          if (initialRole === 'lister' || res.user?.role === 'landlord' || res.user?.role === 'agent') {
+          if (res.user?.role === 'landlord' || res.user?.role === 'agent') {
             navigate('/onboarding/lister', { replace: true });
             return;
           }
+          if (initialRole === 'lister') {
+            navigate('/onboarding/lister', { replace: true });
+            return;
+          }
+          navigate('/onboarding/renter', { replace: true });
+          return;
         }
 
         // Login redirection
@@ -260,17 +264,26 @@ export const VerifyPage: React.FC<VerifyPageProps> = ({
     setError(null);
     setResendFeedback(null);
 
-    const res = await authService.resendVerificationCode(email, verifyType);
-    setIsResending(false);
-
-    if (res.success) {
-      setResendFeedback(`A fresh 6-digit code has been sent to ${email}.`);
-      setResendCooldown(60);
-      setDigits(['', '', '', '', '', '']);
-      inputRefs.current[0]?.focus();
-    } else {
-      setError(res.error || 'Could not resend verification code. Please try again.');
+    try {
+      const res = await authService.resendVerificationCode(email, verifyType);
+      if (res.success) {
+        setResendFeedback(
+          verifyType === 'login'
+            ? `If an account exists for ${email}, a fresh sign-in code has been requested.`
+            : `A fresh 6-digit verification code has been requested for ${email}.`
+        );
+        setResendCooldown(60);
+        setDigits(['', '', '', '', '', '']);
+        inputRefs.current[0]?.focus();
+      } else {
+        setError(res.error || 'Could not resend verification code. Please try again.');
+        triggerShake();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not resend verification code. Please try again.');
       triggerShake();
+    } finally {
+      setIsResending(false);
     }
   };
 
@@ -566,7 +579,9 @@ export const VerifyPage: React.FC<VerifyPageProps> = ({
                 margin: '8px 0 0',
                 lineHeight: 1.4
               }}>
-                Enter the 6-digit verification code sent to your inbox.
+                {verifyType === 'signup'
+                  ? 'Enter the 6-digit verification code sent to your inbox.'
+                  : 'Enter the code from your email. If you did not receive one, you can request another below.'}
               </p>
             </div>
 

@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { User } from '../types';
-import { authService } from '../services/authService';
+import { authService, clearPasswordRecoverySession, markPasswordRecoverySession } from '../services/authService';
 import { isLiveBackend } from '../lib/config';
 import { supabase } from '../lib/supabase';
 
@@ -33,11 +33,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   useEffect(() => {
-    void refresh();
-    if (!isLiveBackend || !supabase) return;
-    const { data } = supabase.auth.onAuthStateChange(() => {
+    if (!isLiveBackend || !supabase) {
       void refresh();
+      return;
+    }
+    const { data } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') markPasswordRecoverySession();
+      if (event === 'SIGNED_OUT') clearPasswordRecoverySession();
+      window.setTimeout(() => {
+        void refresh();
+      }, 0);
     });
+    void refresh();
     return () => data.subscription.unsubscribe();
   }, [refresh]);
 

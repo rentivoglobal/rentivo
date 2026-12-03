@@ -1,9 +1,39 @@
 import { User, UserRole } from '../types';
 import { isLiveBackend } from '../lib/config';
-import { supabase, extractEdgeFunctionError } from '../lib/supabase';
+import { supabase } from '../lib/supabase';
 import { APP_URL } from '../lib/config';
 import { localStore, roleFromSignup } from './localStore';
 import { renterProfileService } from './renterProfileService';
+
+const PASSWORD_RECOVERY_SESSION_KEY = 'rentivo:password-recovery';
+
+export function markPasswordRecoverySession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(PASSWORD_RECOVERY_SESSION_KEY, 'true');
+  } catch (error) {
+    console.warn('Could not persist password recovery state:', error);
+  }
+}
+
+export function clearPasswordRecoverySession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(PASSWORD_RECOVERY_SESSION_KEY);
+  } catch (error) {
+    console.warn('Could not clear password recovery state:', error);
+  }
+}
+
+function isPasswordRecoveryRedirect(): boolean {
+  if (typeof window === 'undefined') return false;
+  const url = new URL(window.location.href);
+  const hashParams = new URLSearchParams(url.hash.slice(1));
+  const isResetRoute = url.pathname.replace(/\/+$/, '') === '/reset-password';
+  return url.searchParams.get('type') === 'recovery'
+    || hashParams.get('type') === 'recovery'
+    || (isResetRoute && url.searchParams.has('code'));
+}
 
 function mapProfile(row: {
   id: string;
@@ -160,27 +190,7 @@ export const authService = {
         return { success: false, error: 'An account with this email already exists. Please sign in instead.' };
       }
 
-      // Fallback: If client signup is restricted, invoke auth-signup edge function
-      const { data: edgeRes, error: edgeErr } = await supabase.functions.invoke('auth-signup', {
-        body: {
-          email: cleanEmail,
-          password: input.password || '',
-          fullName: cleanName,
-          phone: cleanPhone,
-          role,
-          agencyName: input.agencyName?.trim() || ''
-        }
-      });
-
-      if (edgeErr || edgeRes?.error || edgeRes?.success === false) {
-        let errorMsg = edgeRes?.error;
-        if (!errorMsg && edgeErr) {
-          errorMsg = await extractEdgeFunctionError(edgeErr, 'Failed to create account.');
-        }
-        return { success: false, error: errorMsg || signUpErr.message || 'Failed to create account.' };
-      }
-
-      return { success: true, needsConfirmation: true };
+      return { success: false, error: signUpErr.message || 'Failed to create account.' };
     }
 
     // If email confirmation is required (Supabase returns session: null)
@@ -348,13 +358,17 @@ export const authService = {
 
   async sendLoginCode(email: string): Promise<{ success: boolean; error?: string }> {
     const cleanEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { success: false, error: 'Please enter a valid email address.' };
+    }
     if (!isLiveBackend || !supabase) {
       return { success: true };
     }
     const { error } = await supabase.auth.signInWithOtp({
       email: cleanEmail,
       options: {
-        emailRedirectTo: `${APP_URL}/auth/callback`
+        emailRedirectTo: `${APP_URL}/auth/callback`,
+        shouldCreateUser: false
       }
     });
     if (error) return { success: false, error: error.message };
@@ -363,6 +377,9 @@ export const authService = {
 
   async resendVerificationCode(email: string, type: 'signup' | 'login'): Promise<{ success: boolean; error?: string }> {
     const cleanEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { success: false, error: 'Please enter a valid email address.' };
+    }
     if (!isLiveBackend || !supabase) {
       return { success: true };
     }
@@ -377,7 +394,8 @@ export const authService = {
       const { error } = await supabase.auth.signInWithOtp({
         email: cleanEmail,
         options: {
-          emailRedirectTo: `${APP_URL}/auth/callback`
+          emailRedirectTo: `${APP_URL}/auth/callback`,
+          shouldCreateUser: false
         }
       });
       if (error) return { success: false, error: error.message };
@@ -389,9 +407,16 @@ export const authService = {
     if (!isLiveBackend || !supabase) {
       return { success: false, error: 'Magic links require Supabase Auth. Use email and password locally.' };
     }
+    const cleanEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { success: false, error: 'Please enter a valid email address.' };
+    }
     const { error } = await supabase.auth.signInWithOtp({
-      email: email.trim(),
-      options: { emailRedirectTo: `${APP_URL}/auth/callback` }
+      email: cleanEmail,
+      options: {
+        emailRedirectTo: `${APP_URL}/auth/callback`,
+        shouldCreateUser: false
+      }
     });
     if (error) return { success: false, error: error.message };
     return { success: true };
@@ -405,6 +430,7 @@ export const authService = {
     if (!isLiveBackend || !supabase) {
       return { success: true };
     }
+    clearPasswordRecoverySession();
     const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
       redirectTo: `${APP_URL}/reset-password`
     });
@@ -416,12 +442,19 @@ export const authService = {
     if (!isLiveBackend || !supabase) {
       return Boolean(localStore.getSession());
     }
+    if (typeof window === 'undefined') return false;
+    const recoveryRedirect = isPasswordRecoveryRedirect();
+    const { data, error } = await supabase.auth.getSession();
+    if (error) throw error;
+    if (recoveryRedirect && data.session?.user) markPasswordRecoverySession();
+    let hasRecoveryMarker = false;
     try {
-      const { data } = await supabase.auth.getSession();
-      return Boolean(data.session?.user);
-    } catch {
-      return false;
+      hasRecoveryMarker = window.sessionStorage.getItem(PASSWORD_RECOVERY_SESSION_KEY) === 'true';
+    } catch (error) {
+      console.warn('Could not read password recovery state:', error);
     }
+    if (!hasRecoveryMarker) return false;
+    return Boolean(data.session?.user);
   },
 
   async updatePassword(password: string): Promise<{ success: boolean; error?: string }> {
@@ -437,6 +470,7 @@ export const authService = {
 
     const { error } = await supabase.auth.updateUser({ password });
     if (error) return { success: false, error: error.message || 'Failed to update password. Reset link may have expired.' };
+    clearPasswordRecoverySession();
     return { success: true };
   },
 
@@ -484,6 +518,7 @@ export const authService = {
 
   async logout(): Promise<void> {
     cachedUser = null;
+    clearPasswordRecoverySession();
     if (isLiveBackend && supabase) {
       await supabase.auth.signOut();
     }

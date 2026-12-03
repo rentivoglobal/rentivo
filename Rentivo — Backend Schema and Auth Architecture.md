@@ -331,6 +331,14 @@ CREATE TRIGGER on_auth_user_created
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
 ```
 
+### 4.2 Client Authentication Flows
+
+- Public account creation uses Supabase `signUp` and its configured email-confirmation flow. Do not fall back to creating an unconfirmed user with the Admin API unless that path also sends a compatible confirmation email.
+- Login-code and magic-link requests must not create new users. Signup is the only public account-creation path.
+- Password recovery uses `resetPasswordForEmail` with a redirect to `<APP_URL>/reset-password`. The client must process the recovery link before showing the password form and require a recovery-marked session, not merely an existing signed-in session.
+- Every callback and reset URL must be allowlisted in Supabase Auth URL Configuration. Local development origins are listed in `supabase/config.toml`; production origins must also be configured in the deployed Supabase project.
+- A successful Auth API response means the email request was accepted, not that it reached the inbox. Diagnose delivery through Supabase Auth and email-provider logs.
+
 ---
 
 ## 5. Row Level Security (RLS) Policies

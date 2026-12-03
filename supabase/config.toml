@@ -14,7 +14,16 @@ major_version = 15
 [auth]
 enabled = true
 site_url = "http://localhost:5173"
-additional_redirect_urls = ["http://localhost:5173/auth/callback", "http://localhost:5173/reset-password"]
+additional_redirect_urls = [
+  "http://localhost:5173/auth/callback",
+  "http://localhost:5173/reset-password",
+  "http://localhost:5174/auth/callback",
+  "http://localhost:5174/reset-password",
+  "http://127.0.0.1:5173/auth/callback",
+  "http://127.0.0.1:5173/reset-password",
+  "http://127.0.0.1:5174/auth/callback",
+  "http://127.0.0.1:5174/reset-password"
+]
 jwt_expiry = 3600
 enable_signup = true
 

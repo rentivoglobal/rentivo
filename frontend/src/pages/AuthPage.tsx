@@ -56,8 +56,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [showSigninPw, setShowSigninPw] = useState(false);
   const [signinRemember, setSigninRemember] = useState(true);
   const [signinError, setSigninError] = useState<string | null>(null);
+  const [signinNotice, setSigninNotice] = useState<string | null>(null);
   const [signinShake, setSigninShake] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [isResendingConfirmation, setIsResendingConfirmation] = useState(false);
+  const [needsEmailConfirmation, setNeedsEmailConfirmation] = useState(false);
   const [signinSuccess, setSigninSuccess] = useState(false);
 
   // Sign Up fields
@@ -79,6 +82,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotSubmitted, setForgotSubmitted] = useState(false);
   const [forgotShake, setForgotShake] = useState(false);
+  const [forgotError, setForgotError] = useState<string | null>(null);
   const [isSendingReset, setIsSendingReset] = useState(false);
   const [resendTimer, setResendTimer] = useState(0);
 
@@ -134,6 +138,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setSigninError(null);
+    setSigninNotice(null);
+    setNeedsEmailConfirmation(false);
 
     const cleanIdentifier = signinIdentifier.trim();
     if (!cleanIdentifier) {
@@ -156,28 +162,58 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
 
     setIsSigningIn(true);
-    const res = await authService.login(cleanIdentifier, signinPassword);
-
-    if (res.success) {
-      setSigninSuccess(true);
-      setTimeout(() => {
-        let target: NavigationTab = 'search';
-        if (redirectTab) {
-          target = redirectTab;
-        } else if (res.user?.role === 'admin') {
-          target = 'admin';
-        } else if (res.user?.role === 'landlord' || res.user?.role === 'agent') {
-          target = 'lister';
-        } else {
-          target = 'search';
-        }
-        onAuthSuccess(target);
-      }, 700);
-    } else {
-      setIsSigningIn(false);
-      setSigninError(res.error || 'Failed to sign in. Please verify your credentials.');
+    try {
+      const res = await authService.login(cleanIdentifier, signinPassword);
+      if (res.success) {
+        setSigninSuccess(true);
+        setTimeout(() => {
+          let target: NavigationTab = 'search';
+          if (redirectTab) {
+            target = redirectTab;
+          } else if (res.user?.role === 'admin') {
+            target = 'admin';
+          } else if (res.user?.role === 'landlord' || res.user?.role === 'agent') {
+            target = 'lister';
+          }
+          onAuthSuccess(target);
+        }, 700);
+        return;
+      }
+      const errorMessage = res.error || 'Failed to sign in. Please verify your credentials.';
+      if (errorMessage.toLowerCase().includes('email not confirmed')) {
+        setNeedsEmailConfirmation(true);
+        setSigninError('Please verify your email address before signing in.');
+      } else {
+        setSigninError(errorMessage);
+      }
       setSigninShake(true);
       setTimeout(() => setSigninShake(false), 400);
+    } catch (err) {
+      setSigninError(err instanceof Error ? err.message : 'Sign-in failed. Please try again.');
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleResendSignupConfirmation = async () => {
+    const targetEmail = signinIdentifier.trim().toLowerCase();
+    if (!isEmailValid(targetEmail)) {
+      setSigninError('Enter your account email address to resend verification.');
+      return;
+    }
+    setIsResendingConfirmation(true);
+    setSigninError(null);
+    try {
+      const result = await authService.resendVerificationCode(targetEmail, 'signup');
+      if (!result.success) {
+        setSigninError(result.error || 'Could not resend the verification email. Please try again.');
+        return;
+      }
+      navigate(`/verify?email=${encodeURIComponent(targetEmail)}&type=signup`);
+    } catch (err) {
+      setSigninError(err instanceof Error ? err.message : 'Could not resend the verification email. Please try again.');
+    } finally {
+      setIsResendingConfirmation(false);
     }
   };
 
@@ -226,62 +262,97 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setIsSigningUp(true);
     const role: UserRole = signupRole === 'lister' ? (agencyName ? 'agent' : 'landlord') : 'tenant';
 
-    const res = await authService.signup({
-      fullName: fullName.trim(),
-      phone: phoneVal.cleaned || phone.trim(),
-      email: email.trim().toLowerCase(),
-      role,
-      agencyName: agencyName.trim() || undefined,
-      password: signupPassword
-    });
+    try {
+      const res = await authService.signup({
+        fullName: fullName.trim(),
+        phone: phoneVal.cleaned || phone.trim(),
+        email: email.trim().toLowerCase(),
+        role,
+        agencyName: agencyName.trim() || undefined,
+        password: signupPassword
+      });
 
-    if (res.success) {
-      setSignupSuccess(true);
-      setTimeout(() => {
-        if (res.needsConfirmation) {
-          navigate(`/verify?email=${encodeURIComponent(email.trim().toLowerCase())}&type=signup&role=${signupRole}`);
-          return;
-        }
-        if (signupRole === 'renter') {
-          navigate('/onboarding/renter');
-          return;
-        }
-        if (signupRole === 'lister') {
-          navigate('/onboarding/lister');
-          return;
-        }
-        const target = redirectTab || 'search';
-        onAuthSuccess(target);
-      }, 750);
-    } else {
-      setIsSigningUp(false);
+      if (res.success) {
+        setSignupSuccess(true);
+        setTimeout(() => {
+          if (res.needsConfirmation) {
+            navigate(`/verify?email=${encodeURIComponent(email.trim().toLowerCase())}&type=signup&role=${signupRole}`);
+            return;
+          }
+          if (signupRole === 'renter') {
+            navigate('/onboarding/renter');
+            return;
+          }
+          if (signupRole === 'lister') {
+            navigate('/onboarding/lister');
+            return;
+          }
+          const target = redirectTab || 'search';
+          onAuthSuccess(target);
+        }, 750);
+        return;
+      }
       setSignupError(res.error || 'Account creation failed.');
       setSignupShake(true);
       setTimeout(() => setSignupShake(false), 400);
+    } catch (err) {
+      setSignupError(err instanceof Error ? err.message : 'Account creation failed. Please try again.');
+    } finally {
+      setIsSigningUp(false);
     }
   };
 
   const handleForgotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setForgotError(null);
     if (!isEmailValid(forgotEmail)) {
+      setForgotError('Enter a valid email address.');
       setForgotShake(true);
       setTimeout(() => setForgotShake(false), 400);
       return;
     }
 
     setIsSendingReset(true);
-    const res = await authService.requestPasswordReset(forgotEmail);
-    setIsSendingReset(false);
-    if (!res.success) {
+    try {
+      const res = await authService.requestPasswordReset(forgotEmail);
+      if (!res.success) {
+        setForgotError(res.error || 'Could not request a reset link. Please try again.');
+        setForgotShake(true);
+        setTimeout(() => setForgotShake(false), 400);
+        return;
+      }
+      setForgotSubmitted(true);
+      setResendTimer(30);
+    } catch (err) {
+      setForgotError(err instanceof Error ? err.message : 'Could not request a reset link. Please try again.');
       setForgotShake(true);
       setTimeout(() => setForgotShake(false), 400);
-      return;
+    } finally {
+      setIsSendingReset(false);
     }
-    setForgotSubmitted(true);
-    setResendTimer(30);
+  };
+
+  const handleResendPasswordReset = async () => {
+    if (resendTimer > 0 || isSendingReset) return;
+    setForgotError(null);
+    setIsSendingReset(true);
+    try {
+      const res = await authService.requestPasswordReset(forgotEmail);
+      if (!res.success) {
+        setForgotError(res.error || 'Could not request a reset link. Please try again.');
+        return;
+      }
+      setResendTimer(30);
+    } catch (err) {
+      setForgotError(err instanceof Error ? err.message : 'Could not request a reset link. Please try again.');
+    } finally {
+      setIsSendingReset(false);
+    }
   };
 
   const handleSendLoginCode = async () => {
+    setSigninError(null);
+    setSigninNotice(null);
     const targetEmail = (signinIdentifier || email).trim();
     if (!isEmailValid(targetEmail)) {
       setSigninError('Enter your email address above to receive a 6-digit login code.');
@@ -290,30 +361,44 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       return;
     }
     setIsSigningIn(true);
-    const res = await authService.sendLoginCode(targetEmail);
-    setIsSigningIn(false);
-    if (!res.success) {
-      setSigninError(res.error || 'Could not send verification code.');
+    try {
+      const res = await authService.sendLoginCode(targetEmail);
+      if (!res.success) {
+        setSigninError(res.error || 'Could not send verification code.');
+        setSigninShake(true);
+        setTimeout(() => setSigninShake(false), 400);
+        return;
+      }
+      navigate(`/verify?email=${encodeURIComponent(targetEmail)}&type=login`);
+    } catch (err) {
+      setSigninError(err instanceof Error ? err.message : 'Could not send verification code. Please try again.');
       setSigninShake(true);
       setTimeout(() => setSigninShake(false), 400);
-      return;
+    } finally {
+      setIsSigningIn(false);
     }
-    navigate(`/verify?email=${encodeURIComponent(targetEmail)}&type=login`);
   };
 
   const handleMagicLink = async () => {
+    setSigninError(null);
+    setSigninNotice(null);
     if (!isEmailValid(signinIdentifier) && !isEmailValid(email)) {
       setSigninError('Enter a valid email to receive a magic link.');
       return;
     }
     setIsSigningIn(true);
-    const res = await authService.sendMagicLink(signinIdentifier || email);
-    setIsSigningIn(false);
-    if (!res.success) {
-      setSigninError(res.error || 'Could not send magic link.');
-      return;
+    try {
+      const res = await authService.sendMagicLink(signinIdentifier || email);
+      if (!res.success) {
+        setSigninError(res.error || 'Could not send magic link.');
+        return;
+      }
+      setSigninNotice(`If an account exists for ${signinIdentifier || email}, a sign-in link has been requested. Check your inbox and spam folder.`);
+    } catch (err) {
+      setSigninError(err instanceof Error ? err.message : 'Could not send magic link. Please try again.');
+    } finally {
+      setIsSigningIn(false);
     }
-    setSigninSuccess(true);
   };
 
   // Dynamic visual configurations matching files/ (rentivo-signin.html, rentivo-signup.html, rentivo-forgot.html)
@@ -479,8 +564,23 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               <p className="sub">Continue your verified property search in Ibadan.</p>
 
               {signinError && (
-                <div style={{ backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C', padding: '10px 14px', borderRadius: '10px', fontSize: '13px', marginBottom: '16px' }}>
-                  {signinError}
+                <div role="alert" style={{ backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C', padding: '10px 14px', borderRadius: '10px', fontSize: '13px', marginBottom: '16px' }}>
+                  <div>{signinError}</div>
+                  {needsEmailConfirmation && (
+                    <button
+                      type="button"
+                      onClick={() => void handleResendSignupConfirmation()}
+                      disabled={isResendingConfirmation}
+                      style={{ background: 'none', border: 'none', color: '#000052', fontWeight: 700, textDecoration: 'underline', cursor: isResendingConfirmation ? 'wait' : 'pointer', padding: '8px 0 0' }}
+                    >
+                      {isResendingConfirmation ? 'Sending verification email…' : 'Resend verification email'}
+                    </button>
+                  )}
+                </div>
+              )}
+              {signinNotice && (
+                <div role="status" style={{ backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0', color: '#166534', padding: '10px 14px', borderRadius: '10px', fontSize: '13px', marginBottom: '16px' }}>
+                  {signinNotice}
                 </div>
               )}
 
@@ -494,7 +594,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       id={signinIdInputId}
                       type="email" 
                       value={signinIdentifier}
-                      onChange={(e) => setSigninIdentifier(e.target.value)}
+                      onChange={(e) => {
+                        setSigninIdentifier(e.target.value);
+                        setSigninNotice(null);
+                      }}
                       placeholder="name@example.com"
                       required 
                       autoComplete="email"
@@ -544,6 +647,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                     onClick={() => {
                       setView('forgot');
                       setForgotSubmitted(false);
+                      setForgotError(null);
+                      if (isEmailValid(signinIdentifier)) setForgotEmail(signinIdentifier.trim());
                     }}
                   >
                     Forgot password?
@@ -577,6 +682,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 type="button" 
                 className="auth-btn-social"
                 onClick={() => void handleSendLoginCode()}
+                disabled={isSigningIn}
                 style={{ marginBottom: '10px' }}
               >
                 <MailCheck size={18} />
@@ -873,9 +979,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 type="button" 
                 className="auth-btn-social"
                 onClick={() => void handleMagicLink()}
+                disabled={isSigningIn}
               >
                 <MailCheck size={18} />
-                <span>Email me a magic link</span>
+                <span>{isSigningIn ? 'Sending…' : 'Email me a magic link'}</span>
               </button>
 
               <p className="auth-switch-line">
@@ -900,6 +1007,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   <p className="sub">Enter the email tied to your account and we'll send a reset link.</p>
 
                   <form onSubmit={handleForgotSubmit} noValidate>
+                    {forgotError && (
+                      <div role="alert" style={{ color: '#B42318', background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '10px 12px', marginBottom: '14px', fontSize: '12.5px' }}>
+                        {forgotError}
+                      </div>
+                    )}
                     <div className={`auth-field ${forgotEmail ? 'filled' : ''} ${forgotShake ? 'error shake' : ''}`}>
                       <label htmlFor={forgotEmailId} className="auth-field-label">Email address</label>
                       <div className="auth-input-wrap">
@@ -908,7 +1020,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                           id={forgotEmailId}
                           type="email" 
                           value={forgotEmail}
-                          onChange={(e) => setForgotEmail(e.target.value)}
+                          onChange={(e) => {
+                            setForgotEmail(e.target.value);
+                            setForgotError(null);
+                          }}
                           placeholder="name@example.com"
                           required 
                         />
@@ -955,8 +1070,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   </div>
                   <h2>Check your email</h2>
                   <p className="sub" style={{ maxWidth: '34ch', margin: '0 auto 20px' }}>
-                    We've sent a password reset link to <strong>{forgotEmail}</strong>. It expires in 30 minutes — check your spam folder if it doesn't arrive shortly.
+                    If an account exists for <strong>{forgotEmail}</strong>, a reset link has been requested. Check your inbox and spam folder.
                   </p>
+                  {forgotError && (
+                    <div role="alert" style={{ color: '#B42318', background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '10px 12px', marginBottom: '14px', fontSize: '12.5px' }}>
+                      {forgotError}
+                    </div>
+                  )}
 
                   <button 
                     type="button" 
@@ -968,18 +1088,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   </button>
 
                   <div style={{ fontSize: '12.5px', color: '#636377' }}>
-                    Didn't receive the email?{' '}
+                    Need another reset email?{' '}
                     {resendTimer > 0 ? (
                       <span style={{ color: '#000052', fontWeight: 600 }}>Resend in {resendTimer}s</span>
                     ) : (
                       <button 
                         type="button" 
-                        onClick={() => {
-                          setResendTimer(30);
-                        }}
+                        onClick={() => void handleResendPasswordReset()}
+                        disabled={isSendingReset}
                         className="auth-link-btn"
                       >
-                        Resend reset link
+                        {isSendingReset ? 'Sending…' : 'Resend reset link'}
                       </button>
                     )}
                   </div>
