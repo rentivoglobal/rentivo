@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { 
   ShieldCheck, 
   CheckCircle2, 
@@ -319,6 +319,10 @@ export const VerifyPage: React.FC<VerifyPageProps> = ({
   };
 
   const isComplete = digits.join('').length === 6;
+
+  if (searchParams.get('type') === 'signup') {
+    return <Navigate to="/login" replace />;
+  }
 
   return (
     <div style={{

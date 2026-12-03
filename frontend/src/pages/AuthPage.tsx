@@ -21,6 +21,7 @@ import {
 import { NavigationTab, UserRole } from '../types';
 import { authService } from '../services/authService';
 import { validateNigerianPhone } from '../utils/phoneValidator';
+import { useAuth } from '../contexts/AuthContext';
 
 interface AuthPageProps {
   initialMode?: 'signin' | 'signup' | 'forgot';
@@ -38,6 +39,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   onNavigateHome
 }) => {
   const navigate = useNavigate();
+  const { refresh } = useAuth();
   const [view, setView] = useState<'signin' | 'signup' | 'forgot'>(initialMode);
   const [signupRole, setSignupRole] = useState<'renter' | 'lister'>(initialRole);
   
@@ -59,8 +61,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [signinNotice, setSigninNotice] = useState<string | null>(null);
   const [signinShake, setSigninShake] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
-  const [isResendingConfirmation, setIsResendingConfirmation] = useState(false);
-  const [needsEmailConfirmation, setNeedsEmailConfirmation] = useState(false);
   const [signinSuccess, setSigninSuccess] = useState(false);
 
   // Sign Up fields
@@ -139,7 +139,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     e.preventDefault();
     setSigninError(null);
     setSigninNotice(null);
-    setNeedsEmailConfirmation(false);
 
     const cleanIdentifier = signinIdentifier.trim();
     if (!cleanIdentifier) {
@@ -181,8 +180,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       }
       const errorMessage = res.error || 'Failed to sign in. Please verify your credentials.';
       if (errorMessage.toLowerCase().includes('email not confirmed')) {
-        setNeedsEmailConfirmation(true);
-        setSigninError('Please verify your email address before signing in.');
+        setSigninError('This account still requires email confirmation. Please contact Rentivo support to restore access.');
       } else {
         setSigninError(errorMessage);
       }
@@ -192,28 +190,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       setSigninError(err instanceof Error ? err.message : 'Sign-in failed. Please try again.');
     } finally {
       setIsSigningIn(false);
-    }
-  };
-
-  const handleResendSignupConfirmation = async () => {
-    const targetEmail = signinIdentifier.trim().toLowerCase();
-    if (!isEmailValid(targetEmail)) {
-      setSigninError('Enter your account email address to resend verification.');
-      return;
-    }
-    setIsResendingConfirmation(true);
-    setSigninError(null);
-    try {
-      const result = await authService.resendVerificationCode(targetEmail, 'signup');
-      if (!result.success) {
-        setSigninError(result.error || 'Could not resend the verification email. Please try again.');
-        return;
-      }
-      navigate(`/verify?email=${encodeURIComponent(targetEmail)}&type=signup`);
-    } catch (err) {
-      setSigninError(err instanceof Error ? err.message : 'Could not resend the verification email. Please try again.');
-    } finally {
-      setIsResendingConfirmation(false);
     }
   };
 
@@ -273,12 +249,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       });
 
       if (res.success) {
+        await refresh();
         setSignupSuccess(true);
         setTimeout(() => {
-          if (res.needsConfirmation) {
-            navigate(`/verify?email=${encodeURIComponent(email.trim().toLowerCase())}&type=signup&role=${signupRole}`);
-            return;
-          }
           if (signupRole === 'renter') {
             navigate('/onboarding/renter');
             return;
@@ -565,17 +538,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
               {signinError && (
                 <div role="alert" style={{ backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C', padding: '10px 14px', borderRadius: '10px', fontSize: '13px', marginBottom: '16px' }}>
-                  <div>{signinError}</div>
-                  {needsEmailConfirmation && (
-                    <button
-                      type="button"
-                      onClick={() => void handleResendSignupConfirmation()}
-                      disabled={isResendingConfirmation}
-                      style={{ background: 'none', border: 'none', color: '#000052', fontWeight: 700, textDecoration: 'underline', cursor: isResendingConfirmation ? 'wait' : 'pointer', padding: '8px 0 0' }}
-                    >
-                      {isResendingConfirmation ? 'Sending verification email…' : 'Resend verification email'}
-                    </button>
-                  )}
+                  {signinError}
                 </div>
               )}
               {signinNotice && (

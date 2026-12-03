@@ -129,7 +129,7 @@ export const authService = {
     role: UserRole;
     agencyName?: string;
     password?: string;
-  }): Promise<{ success: boolean; user?: User; error?: string; needsConfirmation?: boolean }> {
+  }): Promise<{ success: boolean; user?: User; error?: string }> {
     // Whitelist allowed public signup roles (strictly prevent admin role escalation)
     const ALLOWED_SIGNUP_ROLES: UserRole[] = ['tenant', 'landlord', 'agent', 'business_renter'];
     const role: UserRole = ALLOWED_SIGNUP_ROLES.includes(input.role) ? roleFromSignup(input.role) : 'tenant';
@@ -161,11 +161,11 @@ export const authService = {
       };
       users[user.id] = user;
       localStore.saveUsers(users);
-      return { success: true, needsConfirmation: true };
+      localStore.setSession(user);
+      return { success: true, user };
     }
     if (!supabase) return { success: false, error: 'Authentication is not configured.' };
 
-    // 1. Native Supabase Auth Sign Up (triggers confirm-signup email with 6-digit OTP code)
     const { data: signUpData, error: signUpErr } = await supabase.auth.signUp({
       email: cleanEmail,
       password: input.password || '',
@@ -193,21 +193,22 @@ export const authService = {
       return { success: false, error: signUpErr.message || 'Failed to create account.' };
     }
 
-    // If email confirmation is required (Supabase returns session: null)
     if (signUpData?.user && !signUpData.session) {
-      return { success: true, needsConfirmation: true };
+      return {
+        success: false,
+        error: 'Email confirmation is still enabled for this project. Disable it in Supabase Auth settings, then try again.'
+      };
     }
 
-    // If confirmation was disabled or session was established immediately
     if (signUpData?.session?.user) {
       const profile = await fetchProfile(signUpData.session.user.id);
       if (profile && (profile.role === 'tenant' || profile.role === 'business_renter')) {
         void renterProfileService.syncGuestProfile(profile.id);
       }
-      return { success: true, needsConfirmation: false, user: profile || undefined };
+      return { success: true, user: profile || undefined };
     }
 
-    return { success: true, needsConfirmation: true };
+    return { success: false, error: 'Account creation did not start a session. Please try again.' };
   },
 
   async verifySignupCode(email: string, token: string): Promise<{ success: boolean; user?: User; error?: string }> {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   ShieldCheck,
@@ -11,7 +11,6 @@ import {
   EyeOff,
   ArrowRight,
   AlertCircle,
-  RotateCcw,
   Sparkles,
   MessageSquare
 } from 'lucide-react';
@@ -41,8 +40,7 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
 }) => {
   const { user, refresh } = useAuth();
 
-  // Multi-step modal state: 'guest_form' | 'guest_verify' | 'signin_inline' | 'logged_in_form' | 'confirmed'
-  const [step, setStep] = useState<'guest_form' | 'guest_verify' | 'signin_inline' | 'logged_in_form' | 'confirmed'>('guest_form');
+  const [step, setStep] = useState<'guest_form' | 'signin_inline' | 'logged_in_form' | 'confirmed'>('guest_form');
 
   // Form Fields
   const [fullName, setFullName] = useState('');
@@ -64,12 +62,6 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
   const [phoneTouched, setPhoneTouched] = useState(false);
   const phoneValidation = validateNigerianPhone(phone);
 
-  // 6-Digit OTP State
-  const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
-  const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
-  const [resendCooldown, setResendCooldown] = useState(45);
-  const [isResending, setIsResending] = useState(false);
-
   // UI / Status States
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,27 +77,8 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
       setPhone(user.phone || '');
     } else {
       setStep('guest_form');
-      setDigits(['', '', '', '', '', '']);
     }
   }, [isOpen, user]);
-
-  // Resend cooldown timer
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    if (resendCooldown > 0 && step === 'guest_verify') {
-      timer = setTimeout(() => setResendCooldown(prev => prev - 1), 1000);
-    }
-    return () => clearTimeout(timer);
-  }, [resendCooldown, step]);
-
-  // Focus first OTP box when entering verify step
-  useEffect(() => {
-    if (step === 'guest_verify') {
-      setTimeout(() => {
-        inputRefs.current[0]?.focus();
-      }, 80);
-    }
-  }, [step]);
 
   // Escape key handler
   useEffect(() => {
@@ -125,7 +98,7 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
   };
 
   // ---------------------------------------------------------------------------
-  // STEP 1: Handle Guest Signup & Request Submit
+  // Handle guest signup and request submission.
   // ---------------------------------------------------------------------------
   const handleGuestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -171,6 +144,7 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
     }
 
     setIsLoading(true);
+    let accountCreated = false;
 
     try {
       // Call Supabase signup
@@ -195,156 +169,28 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
         return;
       }
 
-      setIsLoading(false);
-      // Advance to Modal Step 2: Verification Code Input
-      setStep('guest_verify');
-      setResendCooldown(45);
-      setDigits(['', '', '', '', '', '']);
-
-    } catch (err: any) {
-      setIsLoading(false);
-      setError(err?.message || 'Could not process request. Please try again.');
-      triggerShake();
-    }
-  };
-
-  // ---------------------------------------------------------------------------
-  // STEP 2: Handle 6-Digit OTP Verification & Request Creation
-  // ---------------------------------------------------------------------------
-  const handleDigitChange = (index: number, value: string) => {
-    setError(null);
-    const cleaned = value.replace(/\D/g, '');
-    if (!cleaned) {
-      const nextDigits = [...digits];
-      nextDigits[index] = '';
-      setDigits(nextDigits);
-      return;
-    }
-
-    const nextDigits = [...digits];
-    nextDigits[index] = cleaned[cleaned.length - 1];
-    setDigits(nextDigits);
-
-    // Auto-advance
-    if (index < 5) {
-      inputRefs.current[index + 1]?.focus();
-    }
-
-    // Auto-submit if all 6 digits entered
-    const fullCode = nextDigits.join('');
-    if (fullCode.length === 6) {
-      void executeVerifyCode(fullCode);
-    }
-  };
-
-  const handleDigitKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace') {
-      if (!digits[index] && index > 0) {
-        const nextDigits = [...digits];
-        nextDigits[index - 1] = '';
-        setDigits(nextDigits);
-        inputRefs.current[index - 1]?.focus();
-      } else {
-        const nextDigits = [...digits];
-        nextDigits[index] = '';
-        setDigits(nextDigits);
-      }
-    } else if (e.key === 'ArrowLeft' && index > 0) {
-      inputRefs.current[index - 1]?.focus();
-    } else if (e.key === 'ArrowRight' && index < 5) {
-      inputRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handlePasteOtp = (e: React.ClipboardEvent) => {
-    e.preventDefault();
-    setError(null);
-    const raw = e.clipboardData.getData('text');
-    const cleaned = raw.replace(/\D/g, '');
-    if (!cleaned) return;
-
-    const sixDigits = cleaned.slice(0, 6);
-    const nextDigits = ['', '', '', '', '', ''];
-    for (let i = 0; i < 6; i++) {
-      nextDigits[i] = sixDigits[i] || '';
-    }
-    setDigits(nextDigits);
-
-    if (sixDigits.length === 6) {
-      inputRefs.current[5]?.focus();
-      void executeVerifyCode(sixDigits);
-    } else {
-      inputRefs.current[sixDigits.length]?.focus();
-    }
-  };
-
-  const executeVerifyCode = async (codeToVerify?: string) => {
-    const rawCode = codeToVerify || digits.join('');
-    const code = rawCode.replace(/\D/g, '').trim();
-    setError(null);
-
-    if (code.length !== 6) {
-      setError('Please enter all 6 digits of your verification code.');
-      triggerShake();
-      return;
-    }
-
-    setIsLoading(true);
-
-    try {
-      // 1. Verify code with Supabase
-      const verifyRes = await authService.verifySignupCode(email.trim().toLowerCase(), code);
-
-      if (!verifyRes.success) {
-        setIsLoading(false);
-        setError(verifyRes.error || 'Invalid or expired verification code.');
-        triggerShake();
-        return;
-      }
-
-      // 2. Refresh Auth Context
+      accountCreated = true;
       await refresh();
-
-      // 3. Create Property Access Request
       const created = await requestsService.createRequest(listing, {
-        name: fullName.trim(),
-        email: email.trim().toLowerCase(),
-        phone: phoneValidation.cleaned || phone.trim(),
+        name: cleanName,
+        email: cleanEmail,
+        phone: phoneCheck.cleaned,
         notes: requestNotes.trim()
       });
 
       setCreatedRequest(created);
-      setIsLoading(false);
-
-      if (onSuccess) {
-        onSuccess(created);
-      }
-
-      // 4. Modal Step 3: Open Access Granted Confirmation Modal
+      if (onSuccess) onSuccess(created);
       setStep('confirmed');
 
     } catch (err: any) {
+      setError(err?.message || 'Could not process request. Please try again.');
+      triggerShake();
+      if (accountCreated) {
+        setStep('logged_in_form');
+        void refresh();
+      }
+    } finally {
       setIsLoading(false);
-      setError(err?.message || 'Verification could not be completed.');
-      triggerShake();
-    }
-  };
-
-  const handleResendOtp = async () => {
-    if (resendCooldown > 0 || isResending) return;
-    setIsResending(true);
-    setError(null);
-
-    const res = await authService.resendVerificationCode(email.trim().toLowerCase(), 'signup');
-    setIsResending(false);
-
-    if (res.success) {
-      setResendCooldown(60);
-      setDigits(['', '', '', '', '', '']);
-      inputRefs.current[0]?.focus();
-    } else {
-      setError(res.error || 'Could not resend code. Please try again.');
-      triggerShake();
     }
   };
 
@@ -472,26 +318,20 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
             </div>
             <h3 style={{ fontSize: '18px', fontWeight: 800, color: '#000052', margin: 0 }}>
               {step === 'guest_form' && 'Request Access & Sign Up'}
-              {step === 'guest_verify' && 'Verify Your Email'}
               {step === 'signin_inline' && 'Sign In & Request Access'}
               {step === 'logged_in_form' && 'Request Property Access'}
             </h3>
 
             {/* Progress Stepper for New Users */}
-            {(step === 'guest_form' || step === 'guest_verify') && (
+            {step === 'guest_form' && (
               <div className="raf-steps">
-                <div className={`raf-step-dot ${step === 'guest_form' ? 'active' : 'completed'}`}>
+                <div className="raf-step-dot active">
                   <span className="raf-step-pill">1</span>
                   <span>Details</span>
                 </div>
-                <div className={`raf-step-line ${step === 'guest_verify' ? 'completed' : ''}`} />
-                <div className={`raf-step-dot ${step === 'guest_verify' ? 'active' : ''}`}>
-                  <span className="raf-step-pill">2</span>
-                  <span>Verification</span>
-                </div>
                 <div className="raf-step-line" />
                 <div className="raf-step-dot">
-                  <span className="raf-step-pill">3</span>
+                  <span className="raf-step-pill">2</span>
                   <span>Access</span>
                 </div>
               </div>
@@ -580,7 +420,7 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
                   />
                 </div>
                 <div className="raf-help-text">
-                  We'll send your 6-digit confirmation code and landlord contact details here.
+                  We'll use this email for your account and landlord updates.
                 </div>
               </div>
 
@@ -734,7 +574,7 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
                 className="raf-btn-primary"
                 disabled={isLoading || !fullName.trim() || !email.trim() || !phoneValidation.isValid || !password || password !== confirmPassword}
               >
-                <span>{isLoading ? 'Creating Account & Sending Code...' : 'Sign Up & Request Access (Free)'}</span>
+                <span>{isLoading ? 'Creating Account & Requesting Access...' : 'Sign Up & Request Access (Free)'}</span>
                 <ArrowRight size={16} />
               </button>
 
@@ -760,79 +600,6 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
                 </button>
               </div>
             </form>
-          )}
-
-          {/* =========================================================
-              MODAL 2: 6-DIGIT VERIFICATION CODE MODAL
-             ========================================================= */}
-          {step === 'guest_verify' && (
-            <div>
-              <div className="raf-verify-hero">
-                <div className="raf-verify-badge">
-                  <Mail size={24} />
-                </div>
-                <h3>Enter 6-Digit Code</h3>
-                <p>
-                  We sent a verification code to <strong>{email}</strong>. Enter it below to activate your account and grant property access.
-                </p>
-              </div>
-
-              {/* 6-Digit Code Inputs */}
-              <div className="raf-otp-wrap" onPaste={handlePasteOtp}>
-                {digits.map((digit, idx) => (
-                  <input
-                    key={idx}
-                    ref={(el) => { inputRefs.current[idx] = el; }}
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={1}
-                    className={`raf-otp-box ${digit ? 'filled' : ''}`}
-                    value={digit}
-                    onChange={(e) => handleDigitChange(idx, e.target.value)}
-                    onKeyDown={(e) => handleDigitKeyDown(idx, e)}
-                  />
-                ))}
-              </div>
-
-              {/* Submit Verification */}
-              <button
-                type="button"
-                className="raf-btn-primary"
-                onClick={() => void executeVerifyCode()}
-                disabled={isLoading || digits.join('').length !== 6}
-              >
-                <span>{isLoading ? 'Verifying & Granting Access...' : 'Verify & Grant Access'}</span>
-                <ArrowRight size={16} />
-              </button>
-
-              {/* Resend Code & Edit Email Actions */}
-              <div className="raf-verify-footer">
-                <div style={{ fontSize: '12.5px', color: '#6b6b8d', marginBottom: 6 }}>
-                  Didn't receive the code?
-                </div>
-                <button
-                  type="button"
-                  className="raf-resend-btn"
-                  onClick={handleResendOtp}
-                  disabled={resendCooldown > 0 || isResending}
-                >
-                  {isResending ? 'Resending code...' : resendCooldown > 0 ? `Resend code in ${resendCooldown}s` : 'Resend 6-digit code'}
-                </button>
-                <div style={{ marginTop: 8 }}>
-                  <button
-                    type="button"
-                    style={{ background: 'none', border: 'none', color: '#6b6b8d', fontSize: '11.5px', textDecoration: 'underline', cursor: 'pointer' }}
-                    onClick={() => {
-                      setError(null);
-                      setStep('guest_form');
-                    }}
-                  >
-                    Edit email address
-                  </button>
-                </div>
-              </div>
-            </div>
           )}
 
           {/* =========================================================

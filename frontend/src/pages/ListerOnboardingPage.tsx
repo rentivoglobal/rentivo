@@ -11,7 +11,6 @@ import {
   ArrowLeft,
   Sparkles,
   Upload,
-  Phone,
   FileText,
   Lock,
   CheckCircle2,
@@ -29,6 +28,7 @@ import {
 } from '../services/listerOnboardingService';
 import { ListerOnboardingData, ListerOnboardingRole, UtilityBillType } from '../types';
 import { uploadToImageKit } from '../lib/imagekit';
+import { validateNigerianPhone } from '../utils/phoneValidator';
 import '../styles/lister-onboarding.css';
 
 export const ListerOnboardingPage: React.FC = () => {
@@ -44,15 +44,6 @@ export const ListerOnboardingPage: React.FC = () => {
     );
   });
 
-  // Step 2: Phone confirmation & Brevo SMS states
-  const [phoneCode, setPhoneCode] = useState<string[]>(['', '', '', '', '', '']);
-  const [activeOTP, setActiveOTP] = useState<string>('');
-  const [isCodeSent, setIsCodeSent] = useState<boolean>(false);
-  const [codeTimer, setCodeTimer] = useState<number>(60);
-  const [isSendingSMS, setIsSendingSMS] = useState<boolean>(false);
-  const [isVerifyingCode, setIsVerifyingCode] = useState<boolean>(false);
-  const [smsStatusMessage, setSmsStatusMessage] = useState<string | null>(null);
-  const [smsSuccess, setSmsSuccess] = useState<boolean>(false);
   const [phoneError, setPhoneError] = useState<string | null>(null);
 
   // Step 3: Bank check states
@@ -99,88 +90,25 @@ export const ListerOnboardingPage: React.FC = () => {
     }
   }, [user]);
 
-  // Phone countdown timer
-  useEffect(() => {
-    let interval: any;
-    if (isCodeSent && codeTimer > 0) {
-      interval = setInterval(() => {
-        setCodeTimer((t) => t - 1);
-      }, 1000);
-    }
-    return () => clearInterval(interval);
-  }, [isCodeSent, codeTimer]);
-
   const handleSavePartial = async (updates: Partial<ListerOnboardingData>) => {
     const updated = await listerOnboardingService.saveOnboarding(updates, user?.id);
     setData(updated);
     return updated;
   };
 
-  // Step 2 Phone Send & Verify via Brevo SMS + Email dispatch
-  const handleSendPhoneCode = async () => {
-    if (!data.phone || data.phone.trim().length < 10) {
-      setPhoneError('Please enter a valid Nigerian phone number (e.g. 08012345678)');
+  const handleContinueFromContacts = async () => {
+    const phone = validateNigerianPhone(data.phone);
+    if (!phone.isValid) {
+      setPhoneError(phone.errorMessage || 'Please enter a valid Nigerian phone number.');
       return;
     }
     setPhoneError(null);
-    setIsSendingSMS(true);
-    setSmsStatusMessage(null);
-
-    // Generate real 6-digit verification code
-    const generatedOTP = Math.floor(100000 + Math.random() * 900000).toString();
-    setActiveOTP(generatedOTP);
-
-    const effectiveEmail = data.userEmail || user?.email || '';
-    const res = await listerOnboardingService.sendPhoneVerificationCode(data.phone, generatedOTP, effectiveEmail);
-    setIsSendingSMS(false);
-    setIsCodeSent(true);
-    setCodeTimer(60);
-
-    if (res.success) {
-      setSmsSuccess(true);
-      setSmsStatusMessage(res.statusMessage);
-    } else {
-      setSmsSuccess(false);
-      setSmsStatusMessage(res.error || 'Failed to dispatch verification code. Please try again.');
-    }
-    // Keep digits empty for user input
-    setPhoneCode(['', '', '', '', '', '']);
-  };
-
-  const handlePhoneCodeChange = (index: number, val: string) => {
-    const digit = val.slice(-1);
-    const updated = [...phoneCode];
-    updated[index] = digit;
-    setPhoneCode(updated);
-
-    // Auto-advance
-    if (digit && index < 5) {
-      const nextInput = document.getElementById(`phone-digit-${index + 1}`);
-      nextInput?.focus();
-    }
-  };
-
-  const handleVerifyPhoneCode = async () => {
-    const code = phoneCode.join('');
-    if (code.length < 6) {
-      setPhoneError('Please enter the full 6-digit confirmation code.');
-      return;
-    }
-    if (code !== activeOTP) {
-      setPhoneError('Incorrect verification code. Please enter the real 6-digit code sent to your email or mobile.');
-      return;
-    }
-    setIsVerifyingCode(true);
-    setPhoneError(null);
-
-    await new Promise((res) => setTimeout(res, 400));
-    setIsVerifyingCode(false);
-
-    await handleSavePartial({
-      phone: data.phone,
-      whatsapp: data.whatsapp || data.phone,
-      userEmail: data.userEmail || user?.email || ''
+    const updated = await handleSavePartial({
+      phone: phone.cleaned || data.phone.trim(),
+      whatsapp: data.whatsapp.trim() || phone.cleaned || data.phone.trim(),
+      userEmail: user?.email || data.userEmail
     });
+    setData(updated);
     setCurrentStep(3);
   };
 
@@ -370,8 +298,8 @@ export const ListerOnboardingPage: React.FC = () => {
                 {getStepStatus(2) === 'done' ? <Check size={14} /> : '2'}
               </div>
               <div className="lister-onb-step-text">
-                <strong>Confirm Phone</strong>
-                <span>WhatsApp or SMS verification</span>
+                <strong>Contact Details</strong>
+                <span>Phone and WhatsApp for renter enquiries</span>
               </div>
             </div>
 
@@ -476,8 +404,8 @@ export const ListerOnboardingPage: React.FC = () => {
                     <Check size={15} />
                   </div>
                   <div>
-                    <strong style={{ fontSize: '0.92rem', color: '#000052' }}>Phone Confirmed via Brevo SMS</strong>
-                    <div style={{ fontSize: '0.8rem', color: '#5C5C85' }}>{data.phone || 'Verified'}</div>
+                    <strong style={{ fontSize: '0.92rem', color: '#000052' }}>Contact Details</strong>
+                    <div style={{ fontSize: '0.8rem', color: '#5C5C85' }}>{data.phone || 'Provided'}</div>
                   </div>
                 </div>
 
@@ -639,19 +567,19 @@ export const ListerOnboardingPage: React.FC = () => {
                     setCurrentStep(2);
                   }}
                 >
-                  Continue to Phone Confirmation
+                  Continue to Contact Details
                   <ArrowRight size={16} />
                 </button>
               </div>
             </>
           ) : currentStep === 2 ? (
-            /* STEP 2: CONFIRM PHONE */
+            /* STEP 2: CONTACT DETAILS */
             <>
               <div className="lister-onb-stage-header">
-                <span className="lister-onb-stage-pill">Step 2 of 6 · Phone Verification</span>
-                <h1 className="lister-onb-stage-h1">Confirm your phone number</h1>
+                <span className="lister-onb-stage-pill">Step 2 of 6 · Contact Details</span>
+                <h1 className="lister-onb-stage-h1">Add your contact details</h1>
                 <p className="lister-onb-stage-sub">
-                  Renters and Rentivo field inspectors reach you on this number to confirm viewing appointments and property availability.
+                  Renters and Rentivo field inspectors use these details to reach you about viewing appointments and property availability. No verification code is required.
                 </p>
               </div>
 
@@ -690,94 +618,15 @@ export const ListerOnboardingPage: React.FC = () => {
                 <div className="lister-onb-field">
                   <label className="lister-onb-label">
                     <span>Account Email</span>
-                    <span className="lister-onb-label-hint">For receiving your real 6-digit verification code</span>
+                    <span className="lister-onb-label-hint">Used for Rentivo account updates</span>
                   </label>
                   <input
                     type="email"
                     className="lister-onb-input"
-                    placeholder="name@example.com"
                     value={data.userEmail || user?.email || ''}
-                    onChange={(e) => setData({ ...data, userEmail: e.target.value })}
+                    readOnly
                   />
                 </div>
-
-                {smsStatusMessage && (
-                  <div
-                    style={{
-                      background: smsSuccess ? '#E2F5EC' : '#FFFBEB',
-                      border: `1px solid ${smsSuccess ? '#A3E3C6' : '#FDE68A'}`,
-                      color: smsSuccess ? '#0B6B4B' : '#92400E',
-                      padding: '10px 14px',
-                      borderRadius: '10px',
-                      fontSize: '0.86rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '8px'
-                    }}
-                  >
-                    {smsSuccess ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
-                    <span>{smsStatusMessage}</span>
-                  </div>
-                )}
-
-                {!isCodeSent ? (
-                  <button
-                    type="button"
-                    className="lister-onb-btn lister-onb-btn-secondary"
-                    style={{ alignSelf: 'flex-start', marginTop: '4px' }}
-                    onClick={handleSendPhoneCode}
-                    disabled={isSendingSMS}
-                  >
-                    <Phone size={15} />
-                    {isSendingSMS ? 'Dispatching Verification Code…' : 'Send Verification Code'}
-                  </button>
-                ) : (
-                  <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <div style={{ fontSize: '0.88rem', color: '#000052', fontWeight: 600 }}>
-                      Enter the 6-digit confirmation code sent to {data.phone}
-                      {(data.userEmail || user?.email) ? ` and ${data.userEmail || user?.email}` : ''}:
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      {phoneCode.map((digit, idx) => (
-                        <input
-                          key={idx}
-                          id={`phone-digit-${idx}`}
-                          type="text"
-                          maxLength={1}
-                          className="lister-onb-input"
-                          style={{
-                            width: '46px',
-                            height: '52px',
-                            textAlign: 'center',
-                            fontSize: '1.25rem',
-                            fontWeight: 700
-                          }}
-                          value={digit}
-                          onChange={(e) => handlePhoneCodeChange(idx, e.target.value)}
-                        />
-                      ))}
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '0.82rem', color: '#5C5C85' }}>
-                      <span>
-                        {codeTimer > 0 ? `Resend in ${codeTimer}s` : (
-                          <button
-                            type="button"
-                            onClick={handleSendPhoneCode}
-                            style={{ background: 'none', border: 'none', color: '#6B2FD6', fontWeight: 700, cursor: 'pointer', padding: 0 }}
-                          >
-                            Resend code now
-                          </button>
-                        )}
-                      </span>
-                    </div>
-
-                    <div style={{ fontSize: '0.78rem', color: '#5C5C85', marginTop: '2px', lineHeight: 1.4 }}>
-                      💡 Check your email inbox (or spam) for the real 6-digit code delivered via Brevo.
-                    </div>
-                  </div>
-                )}
 
                 {phoneError && (
                   <div style={{ color: '#D32F2F', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -799,10 +648,9 @@ export const ListerOnboardingPage: React.FC = () => {
                 <button
                   type="button"
                   className="lister-onb-btn lister-onb-btn-primary"
-                  disabled={isVerifyingCode}
-                  onClick={isCodeSent ? handleVerifyPhoneCode : handleSendPhoneCode}
+                  onClick={handleContinueFromContacts}
                 >
-                  {isVerifyingCode ? 'Verifying…' : 'Continue to Bank Verification'}
+                  Continue to Bank Verification
                   <ArrowRight size={16} />
                 </button>
               </div>
