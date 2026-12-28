@@ -14,7 +14,7 @@ import { OtpInput } from '../components/auth/OtpInput';
 export const VerifyPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
   const type = params.get('type') === 'login' ? 'login' : 'signup';
-  const email = (params.get('email') || '').trim().toLowerCase();
+  const email = (params.get('email') || '').trim().replace(/ /g, '+').toLowerCase();
   const next = safeNextPath(params.get('next'));
   const back = type === 'signup' ? { label: 'Back to sign-up', to: withNext('/signup', next) } : { label: 'Back to sign in', to: withNext('/login', next) };
 

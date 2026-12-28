@@ -41,6 +41,8 @@ await test('renter asks, landlord gets one email, link answers without signing i
   const toLandlord = (await emails()).filter((e) => e.to[0].email === 'landlord@example.com');
   assert.equal(toLandlord.length, 1);
   assert.ok(!toLandlord[0].htmlContent.includes('<b>Bello'), 'names must be escaped');
+  assert.ok(toLandlord[0].textContent.includes('Is there water?') && toLandlord[0].replyTo.email, 'plain copy and reply address');
+  assert.match(toLandlord[0].htmlContent, /New enquiry[\s\S]*₦/, 'the email shows which home');
   const token = /token=([0-9a-f]+)/.exec(toLandlord[0].htmlContent)[1];
   const hash = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))).toString('hex');
   assert.equal((await rpc(nobody, 'verify_availability_token', { p_token_hash: hash, p_decision: 'yes' })).status, 'confirmed');

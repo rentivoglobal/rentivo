@@ -49,6 +49,19 @@ export function clearPasswordRecoverySession(): void {
   }
 }
 
+// A key works once. React may run an effect twice, so the second run shares the first answer.
+const redeemed = new Map<string, Promise<{ error: unknown }>>();
+function redeemLinkKey(key: string, type: 'recovery' | 'invite'): Promise<{ error: unknown }> {
+  const known = redeemed.get(key);
+  if (known) return known;
+  const attempt = supabase!.auth.verifyOtp({ token_hash: key, type }).then(({ error }) => {
+    if (error) redeemed.delete(key);
+    return { error };
+  });
+  redeemed.set(key, attempt);
+  return attempt;
+}
+
 function isPasswordRecoveryRedirect(): boolean {
   if (typeof window === 'undefined') return false;
   const url = new URL(window.location.href);
@@ -264,9 +277,23 @@ export const authService = {
   },
 
   /** Waits for the email link in the address bar to be processed and reports why it failed. */
-  async finishLink(): Promise<AuthFailure | null> {
+  async finishLink(openedAt = window.location.href): Promise<AuthFailure | null> {
     if (!supabase) return null;
     try {
+      // Our emails carry a key instead of a code tied to one browser, so the link also works
+      // when it opens inside Gmail or on another phone.
+      const params = new URL(openedAt).searchParams;
+      const key = params.get('token_hash');
+      const type = params.get('type');
+      if (key && (type === 'recovery' || type === 'invite')) {
+        const { error: refused } = await withTimeout(redeemLinkKey(key, type));
+        if (refused) {
+          const reason = toAuthFailure(refused);
+          return ['offline', 'timeout', 'server', 'rate_limited'].includes(reason.code) ? reason : failure('link_invalid');
+        }
+        markPasswordRecoverySession();
+        return null;
+      }
       const { error } = await withTimeout(supabase.auth.initialize());
       return error ? toAuthFailure(error) : null;
     } catch (err) {

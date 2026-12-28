@@ -1,4 +1,4 @@
-export const SUPPORT_EMAIL = import.meta.env.VITE_SUPPORT_EMAIL || 'support@rentivo.ng';
+export const SUPPORT_EMAIL = import.meta.env.VITE_SUPPORT_EMAIL || 'info@rentivos.com.ng';
 export const APP_URL = (import.meta.env.VITE_APP_URL || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173')).replace(/\/+$/, '');
 
 export const isLiveBackend = Boolean(

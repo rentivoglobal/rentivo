@@ -118,6 +118,8 @@ http.createServer(async (req, res) => {
     }
     if (p === '/auth/v1/verify') {
       const data = JSON.parse(body || '{}');
+      // An email link's key is "key-" and the address.
+      if (data.token_hash?.startsWith('key-')) { data.email = data.token_hash.slice(4); data.token = '123456'; }
       const id = data.token === '123456' && sql(`select id from auth.users where lower(email)=lower('${String(data.email).replace(/'/g, "''")}')`);
       return id ? send(200, session(id)) : send(403, { code: 403, error_code: 'otp_expired', msg: 'Token has expired or is invalid' });
     }

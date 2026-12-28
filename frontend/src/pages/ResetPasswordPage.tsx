@@ -29,6 +29,14 @@ export const ResetPasswordPage: React.FC = () => {
     const reported = failureFromUrl(openedAt);
     if (reported) return setStage({ name: 'broken', failure: reported });
     try {
+      if (new URL(openedAt).searchParams.has('token_hash')) {
+        const refused = await authService.finishLink(openedAt);
+        if (refused) return setStage({ name: 'broken', failure: refused });
+        // The key is used up: drop it so that refreshing the page still works.
+        window.history.replaceState(window.history.state, '', '/reset-password');
+        await refresh();
+        return setStage({ name: 'form' });
+      }
       if (await authService.hasActiveRecoverySession()) return setStage({ name: 'form' });
       const problem = await authService.finishLink();
       if (problem?.code === 'offline' || problem?.code === 'timeout') return setStage({ name: 'broken', failure: problem });
@@ -42,7 +50,7 @@ export const ResetPasswordPage: React.FC = () => {
     } catch (err) {
       setStage({ name: 'broken', failure: toAuthFailure(err) });
     }
-  }, [openedAt]);
+  }, [openedAt, refresh]);
 
   useEffect(() => { void checkLink(); }, [checkLink]);
 

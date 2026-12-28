@@ -1,63 +1,72 @@
-import { emailFoot, emailHead } from "../send-email/common.ts";
+import { type Home, noticeEmail } from "./email.ts";
 import { APP_URL, adminClient } from "./http.ts";
 
-export const escapeHtml = (value: string) =>
-  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+interface Waiting { id: string; email: string; full_name: string; title: string; body: string; link: string; link_label: string }
+type Db = ReturnType<typeof adminClient>;
 
-interface Waiting {
-  id: string;
-  email: string;
-  full_name: string;
-  title: string;
-  body: string;
-  link: string;
-  link_label: string;
+/** Every email leaves through here: same sender, a plain-text copy, and somewhere for replies to go. */
+export async function sendEmail(to: { email: string; name?: string }, subject: string, mail: { html: string; text: string }, tag: string): Promise<string> {
+  const key = (Deno.env.get("BREVO_API_KEY") || "").trim();
+  if (!key) return "BREVO_API_KEY is not set, so no email can be sent.";
+  try {
+    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": key, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        sender: { name: "Rentivo", email: "info@rentivos.com.ng" },
+        replyTo: { name: "Rentivo", email: "info@rentivos.com.ng" },
+        to: [{ email: to.email, name: to.name || undefined }],
+        subject, htmlContent: mail.html, textContent: mail.text, tags: [tag]
+      })
+    });
+    return res.ok ? "" : `${res.status} ${(await res.text()).slice(0, 200)}`;
+  } catch (err) {
+    return String(err).slice(0, 200);
+  }
 }
 
-export function renderEmail(n: Waiting): string {
-  const font = "font-family:'Plus Jakarta Sans',-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
-  // Links are always to this site, whatever the row says.
-  const href = escapeHtml(APP_URL + (n.link.startsWith("/") && !n.link.startsWith("//") ? n.link : "/"));
-  const first = escapeHtml((n.full_name || "").trim().split(/\s+/)[0] || "there");
-  return `${emailHead(escapeHtml(n.title), escapeHtml(n.body.slice(0, 120)))}
-<tr><td style="padding:32px;" class="px">
-  <p style="margin:0 0 12px;${font};font-size:15px;color:#5D5D78;">Hello ${first},</p>
-  <h1 class="h1" style="margin:0 0 12px;${font};font-size:24px;line-height:1.3;color:#000052;">${escapeHtml(n.title)}</h1>
-  <p style="margin:0 0 24px;${font};font-size:16px;line-height:1.6;color:#11112B;">${escapeHtml(n.body)}</p>
-  <a href="${href}" style="display:inline-block;background:#000052;color:#ffffff;text-decoration:none;${font};font-size:16px;font-weight:700;padding:14px 24px;border-radius:12px;">${escapeHtml(n.link_label)}</a>
-</td></tr>
-${emailFoot("Rentivo never asks you to pay to view a home.")}`;
+/** The home a message is about, so the email can show it. An email without one still goes out. */
+async function homeFor(db: Db, n: Waiting & { user_id?: string }): Promise<Home | null> {
+  const cols = "title, price_amount, billing_period, bedrooms, areas(name), listing_photos(url, sort_order)";
+  const uuid = "([0-9a-f-]{36})";
+  let listing = new RegExp(`^/lister/listings/${uuid}`).exec(n.link)?.[1] || new RegExp(`^/admin/listings/${uuid}`).exec(n.link)?.[1];
+  const enquiry = new RegExp(`^/account/enquiries/${uuid}`).exec(n.link)?.[1];
+  const token = /[?&]token=([0-9a-f]+)/.exec(n.link)?.[1];
+  if (enquiry || token) {
+    const hash = token && Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))), (b) => b.toString(16).padStart(2, "0")).join("");
+    const { data } = await db.from("availability_requests").select("listing_id").eq(enquiry ? "id" : "email_confirmation_token_hash", enquiry || hash).maybeSingle();
+    listing = data?.listing_id;
+  }
+  const title = /"(.*)"/.exec(n.title)?.[1];
+  if (!listing && !(title && n.user_id)) return null;
+  const base = db.from("listings").select(cols);
+  const { data } = await (listing ? base.eq("id", listing) : base.eq("owner_user_id", n.user_id!).eq("title", title!)).limit(1);
+  // deno-lint-ignore no-explicit-any
+  const row = data?.[0] as any;
+  if (!row) return null;
+  const photos = [...(row.listing_photos || [])].sort((a, b) => a.sort_order - b.sort_order);
+  return { title: row.title, area: row.areas?.name, price: row.price_amount, period: row.billing_period, bedrooms: row.bedrooms, photo: photos[0]?.url };
 }
 
 /** Sends every email that is waiting. Two copies running at once can never send the same one. */
 export async function sendWaitingEmails(db = adminClient()): Promise<{ sent: number; failed: number }> {
-  const key = (Deno.env.get("BREVO_API_KEY") || "").trim();
-  if (!key) {
+  if (!(Deno.env.get("BREVO_API_KEY") || "").trim()) {
     console.error("BREVO_API_KEY is not set, so no email can be sent.");
     return { sent: 0, failed: 0 };
   }
   const { data, error } = await db.rpc("claim_notification_emails", { p_limit: 30 });
   if (error) throw error;
 
+  const waiting = (data || []) as Waiting[];
+  const { data: rows } = waiting.length ? await db.from("notifications").select("id, kind, user_id").in("id", waiting.map((n) => n.id)) : { data: [] };
+  const extra = new Map((rows || []).map((r) => [r.id, r]));
+
   let sent = 0;
   let failed = 0;
-  await Promise.all(((data || []) as Waiting[]).map(async (n) => {
-    let problem = "";
-    try {
-      const res = await fetch("https://api.brevo.com/v3/smtp/email", {
-        method: "POST",
-        headers: { "api-key": key, "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({
-          sender: { name: "Rentivo", email: "info@rentivos.com.ng" },
-          to: [{ email: n.email, name: n.full_name || undefined }],
-          subject: n.title,
-          htmlContent: renderEmail(n)
-        })
-      });
-      if (!res.ok) problem = `${res.status} ${(await res.text()).slice(0, 200)}`;
-    } catch (err) {
-      problem = String(err).slice(0, 200);
-    }
+  await Promise.all(waiting.map(async (n) => {
+    const kind = extra.get(n.id)?.kind || "";
+    const home = await homeFor(db, { ...n, user_id: extra.get(n.id)?.user_id }).catch(() => null);
+    const problem = await sendEmail({ email: n.email, name: n.full_name }, n.title, noticeEmail({ ...n, kind, home }, APP_URL), kind || "notice");
     if (problem) {
       failed++;
       console.error("Email was not sent:", n.id, problem);
