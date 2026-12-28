@@ -1,388 +1,122 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Lock, CheckCircle2, AlertCircle, Eye, EyeOff, ArrowRight, ArrowLeft, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Link2Off, WifiOff } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { AuthFailure, failure as makeFailure, failureFromUrl, toAuthFailure } from '../lib/authErrors';
+import { destinationFor, passwordProblem, useCooldown, formatWait } from '../lib/authFlow';
 import { authService } from '../services/authService';
+import { PasswordField, PasswordStrength, SubmitButton, focusFirstError } from '../components/auth/AuthFields';
+import { FailureNotice } from '../components/auth/AuthNotice';
+import { AuthShell, AuthState } from '../components/auth/AuthShell';
 
-interface ResetPasswordPageProps {
-  onSuccess: () => void;
-  onNavigateHome: () => void;
-}
+type Stage = { name: 'checking' } | { name: 'form' } | { name: 'done' } | { name: 'broken'; failure: AuthFailure };
 
-export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
-  onSuccess,
-  onNavigateHome
-}) => {
+export const ResetPasswordPage: React.FC = () => {
   const navigate = useNavigate();
+  const { user, refresh } = useAuth();
+  const formRef = useRef<HTMLFormElement>(null);
+  const inFlight = useRef(false);
+  const [openedAt] = useState(() => window.location.href);
+  const [stage, setStage] = useState<Stage>({ name: 'checking' });
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState(false);
-  const [sessionChecked, setSessionChecked] = useState(false);
-  const [hasValidSession, setHasValidSession] = useState(true);
-  const [sessionCheckError, setSessionCheckError] = useState<string | null>(null);
+  const [error, setError] = useState<string>();
+  const [failure, setFailure] = useState<AuthFailure | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [wait, startWait] = useCooldown('new-password', 'device');
 
-  useEffect(() => {
-    let active = true;
-    const checkSession = async () => {
-      try {
-        const isValid = await authService.hasActiveRecoverySession();
-        if (active) setHasValidSession(isValid);
-      } catch (err) {
-        if (active) {
-          setHasValidSession(false);
-          setSessionCheckError(err instanceof Error ? err.message : 'Could not verify this reset link.');
-        }
-      } finally {
-        if (active) setSessionChecked(true);
-      }
-    };
-    void checkSession();
-    return () => {
-      active = false;
-    };
-  }, []);
+  const checkLink = useCallback(async () => {
+    setStage({ name: 'checking' });
+    const reported = failureFromUrl(openedAt);
+    if (reported) return setStage({ name: 'broken', failure: reported });
+    try {
+      if (await authService.hasActiveRecoverySession()) return setStage({ name: 'form' });
+      const problem = await authService.finishLink();
+      if (problem?.code === 'offline' || problem?.code === 'timeout') return setStage({ name: 'broken', failure: problem });
+      const elsewhere = new URL(openedAt).searchParams.has('code') && problem?.code !== 'link_invalid';
+      setStage({
+        name: 'broken',
+        failure: elsewhere
+          ? makeFailure('link_other_device', { message: 'Reset links only work in the browser you requested them from. Open it there, or request a new link here.' })
+          : makeFailure('link_invalid')
+      });
+    } catch (err) {
+      setStage({ name: 'broken', failure: toAuthFailure(err) });
+    }
+  }, [openedAt]);
 
-  // Password rules validation
-  const hasMinLength = password.length >= 8;
-  const passwordsMatch = password === confirmPassword && password.length > 0;
-  const isFormValid = hasMinLength && passwordsMatch;
+  useEffect(() => { void checkLink(); }, [checkLink]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    if (!isFormValid) {
-      setError('Use at least 8 characters and make sure both password fields match.');
+  const submit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (inFlight.current || wait > 0) return;
+    const problem = passwordProblem(password) ?? undefined;
+    setError(problem);
+    setFailure(null);
+    if (problem) return focusFirstError(formRef.current);
+    inFlight.current = true;
+    setBusy(true);
+    const result = await authService.updatePassword(password);
+    inFlight.current = false;
+    setBusy(false);
+    if (result.success) {
+      setStage({ name: 'done' });
+      void refresh();
       return;
     }
-
-    setLoading(true);
-    try {
-      const result = await authService.updatePassword(password);
-      if (!result.success) {
-        setError(result.error || 'Could not update password.');
-        return;
-      }
-      setSuccess(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update password. Please try again.');
-    } finally {
-      setLoading(false);
-    }
+    if (result.failure?.code === 'session_expired') return setStage({ name: 'broken', failure: makeFailure('link_invalid') });
+    if (result.failure?.retryAfter) startWait(result.failure.retryAfter);
+    setFailure(result.failure ?? null);
   };
 
+  const connection = stage.name === 'broken' && ['offline', 'timeout', 'server'].includes(stage.failure.code);
+
   return (
-    <div style={{ backgroundColor: '#F8FAFC', minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '30px 20px' }}>
-      
-      {/* Brand Header */}
-      <div style={{ marginBottom: '20px', textAlign: 'center' }}>
-        <a 
-          href="/" 
-          onClick={(e) => { e.preventDefault(); onNavigateHome(); }} 
-          style={{ textDecoration: 'none', display: 'inline-block' }}
-        >
-          <img src="/RENTIVO-lockup.svg" alt="Rentivo" style={{ height: '36px' }} />
-        </a>
-      </div>
+    <AuthShell
+      headline="Let us get you back in."
+      subtext="Your saved places and requests stay exactly as they are."
+      image={{ src: 'https://ik.imagekit.io/3unwhixxd/forget%20password.png', alt: '' }}
+      back={{ label: 'Back to sign in', to: '/login' }}
+    >
+      {stage.name === 'checking' && <AuthState tone="busy" title="Checking your link" message="One moment." />}
 
-      {/* Top Back to Sign In Link */}
-      <div style={{ maxWidth: '440px', width: '100%', marginBottom: '12px' }}>
-        <button
-          type="button"
-          onClick={() => {
-            if (window.history.length > 1) {
-              navigate(-1);
-            } else {
-              navigate('/login');
-            }
-          }}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px',
-            background: 'none',
-            border: 'none',
-            color: '#000052',
-            fontSize: '13px',
-            fontWeight: 700,
-            cursor: 'pointer',
-            padding: 0
-          }}
-          aria-label="Back to Sign In"
-        >
-          <ArrowLeft size={14} />
-          <span>Back to Sign In</span>
-        </button>
-      </div>
+      {stage.name === 'broken' && (
+        <AuthState tone={connection ? 'warning' : 'danger'} icon={connection ? <WifiOff size={28} /> : <Link2Off size={28} />} title={stage.failure.title} message={stage.failure.message}>
+          {connection ? (
+            <button type="button" className="auth-btn-primary" onClick={() => void checkLink()}>Try again</button>
+          ) : (
+            <button type="button" className="auth-btn-primary" onClick={() => navigate('/forgot-password')}>Request a new link</button>
+          )}
+          <button type="button" className="auth-btn-outline" onClick={() => navigate('/login')}>Back to sign in</button>
+        </AuthState>
+      )}
 
-      {/* Main Card */}
-      <div style={{
-        maxWidth: '440px',
-        width: '100%',
-        backgroundColor: '#FFFFFF',
-        borderRadius: '20px',
-        border: '1.5px solid #E2E8F0',
-        boxShadow: '0 10px 30px rgba(0, 0, 82, 0.06)',
-        padding: '36px 32px'
-      }}>
-        {!sessionChecked ? (
-          <div style={{ textAlign: 'center', padding: '30px 0' }}>
-            <div style={{
-              display: 'inline-block',
-              width: '28px',
-              height: '28px',
-              border: '2.5px solid #000052',
-              borderTopColor: 'transparent',
-              borderRadius: '50%',
-              animation: 'spin 0.8s linear infinite',
-              marginBottom: '12px'
-            }} />
-            <p style={{ fontSize: '13px', color: '#64748B', margin: 0 }}>Verifying reset authorization…</p>
-          </div>
-        ) : !hasValidSession ? (
-          <div style={{ textAlign: 'center' }}>
-            <div style={{
-              width: '56px',
-              height: '56px',
-              borderRadius: '50%',
-              backgroundColor: '#FEF2F2',
-              color: '#DC2626',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              margin: '0 auto 16px'
-            }}>
-              <AlertCircle size={30} />
-            </div>
+      {stage.name === 'done' && (
+        <AuthState tone="success" icon={<CheckCircle2 size={28} />} title="Password changed" message="You are signed in here, and signed out everywhere else.">
+          <button type="button" className="auth-btn-primary" onClick={() => navigate(destinationFor(user), { replace: true })}>Continue to Rentivo</button>
+        </AuthState>
+      )}
 
-            <h2 style={{ fontSize: '20px', fontWeight: 800, color: '#000052', margin: '0 0 8px' }}>
-              {sessionCheckError ? 'Could Not Verify Reset Link' : 'Reset Link Expired or Invalid'}
-            </h2>
-            <p style={{ fontSize: '13.5px', color: '#64748B', lineHeight: 1.6, margin: '0 0 24px' }}>
-              {sessionCheckError || 'This password reset link is invalid or has expired. Request a new link to continue.'}
-            </p>
-
-            <button
-              type="button"
-              onClick={() => navigate('/forgot-password')}
-              style={{
-                width: '100%',
-                backgroundColor: '#000052',
-                color: '#FFFFFF',
-                border: 'none',
-                padding: '12px',
-                borderRadius: '9999px',
-                fontSize: '13.5px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px'
-              }}
-            >
-              <span>Request a New Reset Link</span>
-              <ArrowRight size={14} />
-            </button>
-          </div>
-        ) : success ? (
-          <div style={{ textAlign: 'center' }}>
-            <div style={{
-              width: '60px',
-              height: '60px',
-              borderRadius: '50%',
-              backgroundColor: '#ECFDF5',
-              color: '#047857',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              margin: '0 auto 16px'
-            }}>
-              <CheckCircle2 size={34} />
-            </div>
-
-            <h2 style={{ fontSize: '22px', fontWeight: 800, color: '#000052', margin: '0 0 8px' }}>
-              Password Reset Successful!
-            </h2>
-            <p style={{ fontSize: '13.5px', color: '#64748B', lineHeight: 1.6, margin: '0 0 24px' }}>
-              Your account password has been securely updated. You can now sign in with your new credentials.
-            </p>
-
-            <button
-              type="button"
-              onClick={onSuccess}
-              style={{
-                width: '100%',
-                backgroundColor: '#000052',
-                color: '#FFFFFF',
-                border: 'none',
-                padding: '12px',
-                borderRadius: '9999px',
-                fontSize: '13.5px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px'
-              }}
-            >
-              <span>Continue to Sign In</span>
-              <ArrowRight size={14} />
-            </button>
-          </div>
-        ) : (
-          <div>
-            <div style={{ textAlign: 'center', marginBottom: '24px' }}>
-              <div style={{
-                width: '52px',
-                height: '52px',
-                borderRadius: '50%',
-                backgroundColor: '#F0E6FF',
-                color: '#000052',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                margin: '0 auto 12px'
-              }}>
-                <Lock size={24} />
-              </div>
-              <h2 style={{ fontSize: '22px', fontWeight: 800, color: '#000052', margin: '0 0 6px' }}>
-                Set New Password
-              </h2>
-              <p style={{ fontSize: '13px', color: '#64748B', margin: 0 }}>
-                Enter your new secure password below to regain access.
-              </p>
-            </div>
-
-            {error && (
-              <div style={{
-                backgroundColor: '#FEF2F2',
-                border: '1px solid #FECACA',
-                borderRadius: '8px',
-                padding: '10px 14px',
-                marginBottom: '16px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                color: '#DC2626',
-                fontSize: '12.5px'
-              }}>
-                <AlertCircle size={15} style={{ flexShrink: 0 }} />
-                <span>{error}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleSubmit}>
-              {/* New Password */}
-              <div style={{ marginBottom: '16px' }}>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
-                  New Password
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter at least 8 characters"
-                    required
-                    style={{
-                      width: '100%',
-                      height: '42px',
-                      padding: '0 40px 0 12px',
-                      borderRadius: '8px',
-                      border: '1.5px solid #CBD5E1',
-                      fontSize: '13.5px',
-                      outline: 'none',
-                      boxSizing: 'border-box'
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', color: '#94A3B8', cursor: 'pointer', padding: 0 }}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  >
-                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
-                </div>
-              </div>
-
-              {/* Confirm Password */}
-              <div style={{ marginBottom: '16px' }}>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
-                  Confirm New Password
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <input
-                    type={showConfirmPassword ? 'text' : 'password'}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter your new password"
-                    required
-                    style={{
-                      width: '100%',
-                      height: '42px',
-                      padding: '0 40px 0 12px',
-                      borderRadius: '8px',
-                      border: '1.5px solid #CBD5E1',
-                      fontSize: '13.5px',
-                      outline: 'none',
-                      boxSizing: 'border-box'
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                    style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', color: '#94A3B8', cursor: 'pointer', padding: 0 }}
-                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                  >
-                    {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
-                </div>
-              </div>
-
-              {/* Password Checklist */}
-              <div style={{ backgroundColor: '#F8FAFC', borderRadius: '8px', padding: '10px 12px', marginBottom: '20px', fontSize: '12px', color: '#64748B' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: hasMinLength ? '#16794A' : '#94A3B8', marginBottom: '3px' }}>
-                  <ShieldCheck size={13} />
-                  <span>At least 8 characters</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: passwordsMatch ? '#16794A' : '#94A3B8' }}>
-                  <ShieldCheck size={13} />
-                  <span>Passwords match</span>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading || !isFormValid}
-                style={{
-                  width: '100%',
-                  backgroundColor: isFormValid ? '#000052' : '#CBD5E1',
-                  color: '#FFFFFF',
-                  border: 'none',
-                  padding: '12px',
-                  borderRadius: '9999px',
-                  fontSize: '13.5px',
-                  fontWeight: 700,
-                  cursor: isFormValid ? 'pointer' : 'not-allowed',
-                  transition: 'background-color 0.2s ease'
-                }}
-              >
-                {loading ? 'Updating Password...' : 'Save New Password'}
-              </button>
-            </form>
-          </div>
-        )}
-      </div>
-
-      <div style={{ marginTop: '20px', fontSize: '12px', color: '#94A3B8' }}>
-        Rentivo Account Security • Ibadan, Nigeria
-      </div>
-    </div>
+      {stage.name === 'form' && (
+        <>
+          <h1>Choose a new password</h1>
+          <p className="sub">{user ? <>For <strong>{user.email}</strong>. </> : null}Pick something you do not use on other sites.</p>
+          {failure && (
+            <FailureNotice failure={failure} wait={wait}
+              actions={['offline', 'timeout', 'server'].includes(failure.code) ? <button type="button" onClick={() => void submit()}>Try again</button> : null} />
+          )}
+          <form ref={formRef} onSubmit={submit} noValidate>
+            {/* Lets password managers update the right entry. */}
+            <input type="email" name="email" autoComplete="username" value={user?.email ?? ''} readOnly hidden />
+            <PasswordField label="New password" name="new-password" autoComplete="new-password" placeholder="At least 8 characters"
+              value={password} onValue={(v) => { setPassword(v); setError(undefined); }} error={error}>
+              <PasswordStrength password={password} />
+            </PasswordField>
+            <SubmitButton busy={busy} busyLabel="Saving your password…" disabled={wait > 0}>
+              {wait > 0 ? `Try again in ${formatWait(wait)}` : 'Save new password'}
+            </SubmitButton>
+          </form>
+        </>
+      )}
+    </AuthShell>
   );
 };

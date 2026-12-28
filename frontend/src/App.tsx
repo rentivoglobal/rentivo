@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { HomePage } from './pages/HomePage';
 import { SearchPage } from './pages/SearchPage';
@@ -40,6 +40,12 @@ import { FOOTER_TABS, HASH_TO_PATH, STANDALONE_TABS, pathForTab, tabFromPathname
 const HashRedirect: React.FC = () => {
   const navigate = useNavigate();
   useEffect(() => {
+    // Broken email links can land on any page; show them as a failure, not a silent no-op.
+    const { pathname, search, hash } = window.location;
+    if (/[?#&]error_code=/.test(search + hash) && !['/auth/callback', '/reset-password'].includes(pathname)) {
+      navigate(`/auth/callback${search}${hash}`, { replace: true });
+      return;
+    }
     const raw = window.location.hash.replace('#', '').split('?')[0];
     if (raw && HASH_TO_PATH[raw]) {
       navigate(HASH_TO_PATH[raw] + window.location.hash.replace(/^#[^?]*/, ''), { replace: true });
@@ -61,7 +67,7 @@ const ListerPostingGuard: React.FC<{ children: React.ReactNode }> = ({ children 
 };
 
 export const App: React.FC = () => {
-  const { user, signOut, refresh } = useAuth();
+  const { user, signOut } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -230,28 +236,6 @@ export const App: React.FC = () => {
     navigate(pathForTab('auth', { authMode: mode, authRole: role }));
   };
 
-  const handleAuthSuccess = async (tabToRedirect?: NavigationTab) => {
-    await refresh();
-    const nextPath = new URLSearchParams(location.search).get('next');
-    if (nextPath && nextPath.startsWith('/')) {
-      showToast('Signed in successfully.');
-      navigate(nextPath);
-      return;
-    }
-    const nextUser = await import('./services/authService').then((m) => m.authService.getSessionUser());
-    if (nextUser && (nextUser.role === 'landlord' || nextUser.role === 'agent')) {
-      const ob = listerOnboardingService.getOnboarding(nextUser.id);
-      if (!ob?.completed) {
-        showToast('Signed in successfully. Please complete your lister onboarding.');
-        navigate('/onboarding/lister');
-        return;
-      }
-    }
-    const target = tabToRedirect || (nextUser?.role === 'admin' ? 'admin' : nextUser && (nextUser.role === 'landlord' || nextUser.role === 'agent') ? 'lister' : 'search');
-    showToast('Signed in successfully.');
-    navigate(pathForTab(target));
-  };
-
   const handleToggleFavorite = async (id: string) => {
     const updated = await listingsService.toggleFavorite(id);
     setFavorites(updated);
@@ -271,7 +255,7 @@ export const App: React.FC = () => {
   const isRenterPortalSearch = location.pathname.startsWith('/account/search');
   const isBrowsePropertiesSearch = (location.pathname.startsWith('/search') || location.pathname.startsWith('/browse') || location.pathname.startsWith('/properties')) && !isRenterPortalSearch;
   const isOnboarding = location.pathname.startsWith('/onboarding');
-  const isVerify = location.pathname.startsWith('/verify') || location.pathname.startsWith('/auth/verify');
+  const isVerify = location.pathname.startsWith('/verify') || location.pathname.startsWith('/auth/') || location.pathname === '/reset-password';
   const showNavbar =
     !STANDALONE_TABS.includes(currentTab) &&
     !location.pathname.startsWith('/lister') &&
@@ -377,12 +361,12 @@ export const App: React.FC = () => {
           <Route path="/privacy" element={<PrivacyPage onBack={() => { if (window.history.length > 1) { navigate(-1); } else { navigate('/'); } }} onNavigateToTab={handleNavigate} />} />
           <Route path="/access-fee-terms" element={<AccessFeeTermsPage onBack={() => { if (window.history.length > 1) { navigate(-1); } else { navigate('/search'); } }} onBrowseListings={() => navigate('/search')} onNavigateToTab={handleNavigate} />} />
           <Route path="/pricing" element={<SubscriptionPage />} />
-          <Route path="/login" element={<AuthRoute mode="signin" onSuccess={handleAuthSuccess} />} />
-          <Route path="/signup" element={<AuthRoute mode="signup" onSuccess={handleAuthSuccess} />} />
-          <Route path="/verify" element={<VerifyPage onSuccess={handleAuthSuccess} onNavigateHome={() => navigate('/')} />} />
+          <Route path="/login" element={<AuthPage key="signin" mode="signin" />} />
+          <Route path="/signup" element={<AuthPage key="signup" mode="signup" />} />
+          <Route path="/verify" element={<VerifyPage />} />
           <Route path="/auth/verify" element={<Navigate to="/verify" replace />} />
-          <Route path="/forgot-password" element={<AuthRoute mode="forgot" onSuccess={handleAuthSuccess} />} />
-          <Route path="/reset-password" element={<ResetPasswordPage onSuccess={() => { showToast('Password updated. Sign in with your new password.'); navigate('/login'); }} onNavigateHome={() => navigate('/')} />} />
+          <Route path="/forgot-password" element={<AuthPage key="forgot" mode="forgot" />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route path="/inspect/:token" element={<FieldInspectionPage />} />
           <Route path="/verify-property/:token" element={<FieldInspectionPage />} />
           <Route path="/auth/callback" element={<AuthCallbackPage />} />
@@ -667,23 +651,6 @@ const CheckoutRoute: React.FC = () => {
         }
       }}
       onBrowseListings={() => navigate('/search')}
-    />
-  );
-};
-
-const AuthRoute: React.FC<{ mode: 'signin' | 'signup' | 'forgot'; onSuccess: (tab?: NavigationTab) => void }> = ({
-  mode,
-  onSuccess
-}) => {
-  const [params] = useSearchParams();
-  const navigate = useNavigate();
-  const role = params.get('role') === 'lister' ? 'lister' : 'renter';
-  return (
-    <AuthPage
-      initialMode={mode}
-      initialRole={role}
-      onAuthSuccess={onSuccess}
-      onNavigateHome={() => navigate('/')}
     />
   );
 };

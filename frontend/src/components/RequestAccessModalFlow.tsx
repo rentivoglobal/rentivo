@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   ShieldCheck,
@@ -18,6 +18,8 @@ import { Listing, AccessRequest } from '../types';
 import { authService } from '../services/authService';
 import { requestsService } from '../services/requestsService';
 import { useAuth } from '../contexts/AuthContext';
+import { isValidEmail, passwordProblem, useCooldown } from '../lib/authFlow';
+import { OtpInput } from './auth/OtpInput';
 import { validateNigerianPhone } from '../utils/phoneValidator';
 import { formatNaira } from '../utils/formatters';
 import { RequestConfirmationModal } from './RequestConfirmationModal';
@@ -63,15 +65,15 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
   const [phoneTouched, setPhoneTouched] = useState(false);
   const phoneValidation = validateNigerianPhone(phone);
 
-  // 6-Digit OTP State
-  const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
-  const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
-  const [resendCooldown, setResendCooldown] = useState(45);
+  // Email code step
+  const [code, setCode] = useState('');
   const [isResending, setIsResending] = useState(false);
+  const [resendCooldown, startResendCooldown] = useCooldown('signup', email);
 
   // UI / Status States
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [accountExists, setAccountExists] = useState(false);
   const [shake, setShake] = useState(false);
   const [createdRequest, setCreatedRequest] = useState<AccessRequest | null>(null);
 
@@ -84,27 +86,9 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
       setPhone(user.phone || '');
     } else {
       setStep('guest_form');
-      setDigits(['', '', '', '', '', '']);
+      setCode('');
     }
   }, [isOpen, user]);
-
-  // Resend cooldown timer
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    if (resendCooldown > 0 && step === 'guest_verify') {
-      timer = setTimeout(() => setResendCooldown(prev => prev - 1), 1000);
-    }
-    return () => clearTimeout(timer);
-  }, [resendCooldown, step]);
-
-  // Focus first OTP box when entering verify step
-  useEffect(() => {
-    if (step === 'guest_verify') {
-      setTimeout(() => {
-        inputRefs.current[0]?.focus();
-      }, 80);
-    }
-  }, [step]);
 
   // Escape key handler
   useEffect(() => {
@@ -128,7 +112,9 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
   // ---------------------------------------------------------------------------
   const handleGuestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     setError(null);
+    setAccountExists(false);
 
     const cleanName = fullName.trim();
     const cleanEmail = email.trim().toLowerCase();
@@ -141,7 +127,7 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
       return;
     }
 
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    if (!cleanEmail || !isValidEmail(cleanEmail)) {
       setError('Please enter a valid email address.');
       triggerShake();
       return;
@@ -156,8 +142,9 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
     }
 
     // Password Checks
-    if (!password || password.length < 6) {
-      setError('Password must be at least 6 characters long.');
+    const passwordIssue = passwordProblem(password);
+    if (passwordIssue) {
+      setError(passwordIssue);
       triggerShake();
       return;
     }
@@ -183,14 +170,9 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
 
       if (!signupRes.success) {
         setIsLoading(false);
-        const errMsg = signupRes.error || 'Failed to create account.';
-        setError(errMsg);
+        setError(signupRes.error || 'Failed to create account.');
+        setAccountExists(signupRes.failure?.code === 'account_exists');
         triggerShake();
-
-        // If email already exists, offer quick switch to sign in
-        if (errMsg.toLowerCase().includes('already exists') || errMsg.toLowerCase().includes('already registered')) {
-          // Keep email populated
-        }
         return;
       }
 
@@ -202,8 +184,8 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
       setIsLoading(false);
       // Advance to Modal Step 2: Verification Code Input
       setStep('guest_verify');
-      setResendCooldown(45);
-      setDigits(['', '', '', '', '', '']);
+      startResendCooldown(60);
+      setCode('');
 
     } catch (err: any) {
       setIsLoading(false);
@@ -216,11 +198,11 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
   // back to sign-up or to a used code; they retry from the logged-in form instead.
   const submitRequestAfterSignup = async () => {
     try {
-      await refresh();
+      const account = await refresh();
       const created = await requestsService.createRequest(listing, {
-        name: fullName.trim(),
+        name: fullName.trim() || account?.name || '',
         email: email.trim().toLowerCase(),
-        phone: phoneValidation.cleaned || phone.trim(),
+        phone: phoneValidation.cleaned || account?.phone || phone.trim(),
         notes: requestNotes.trim()
       });
       setCreatedRequest(created);
@@ -238,97 +220,21 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
   // ---------------------------------------------------------------------------
   // STEP 2: Handle 6-Digit OTP Verification & Request Creation
   // ---------------------------------------------------------------------------
-  const handleDigitChange = (index: number, value: string) => {
+  const executeVerifyCode = async (value: string) => {
+    if (isLoading || value.length !== 6) return;
     setError(null);
-    const cleaned = value.replace(/\D/g, '');
-    if (!cleaned) {
-      const nextDigits = [...digits];
-      nextDigits[index] = '';
-      setDigits(nextDigits);
-      return;
-    }
-
-    const nextDigits = [...digits];
-    nextDigits[index] = cleaned[cleaned.length - 1];
-    setDigits(nextDigits);
-
-    // Auto-advance
-    if (index < 5) {
-      inputRefs.current[index + 1]?.focus();
-    }
-
-    // Auto-submit if all 6 digits entered
-    const fullCode = nextDigits.join('');
-    if (fullCode.length === 6) {
-      void executeVerifyCode(fullCode);
-    }
-  };
-
-  const handleDigitKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace') {
-      if (!digits[index] && index > 0) {
-        const nextDigits = [...digits];
-        nextDigits[index - 1] = '';
-        setDigits(nextDigits);
-        inputRefs.current[index - 1]?.focus();
-      } else {
-        const nextDigits = [...digits];
-        nextDigits[index] = '';
-        setDigits(nextDigits);
-      }
-    } else if (e.key === 'ArrowLeft' && index > 0) {
-      inputRefs.current[index - 1]?.focus();
-    } else if (e.key === 'ArrowRight' && index < 5) {
-      inputRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handlePasteOtp = (e: React.ClipboardEvent) => {
-    e.preventDefault();
-    setError(null);
-    const raw = e.clipboardData.getData('text');
-    const cleaned = raw.replace(/\D/g, '');
-    if (!cleaned) return;
-
-    const sixDigits = cleaned.slice(0, 6);
-    const nextDigits = ['', '', '', '', '', ''];
-    for (let i = 0; i < 6; i++) {
-      nextDigits[i] = sixDigits[i] || '';
-    }
-    setDigits(nextDigits);
-
-    if (sixDigits.length === 6) {
-      inputRefs.current[5]?.focus();
-      void executeVerifyCode(sixDigits);
-    } else {
-      inputRefs.current[sixDigits.length]?.focus();
-    }
-  };
-
-  const executeVerifyCode = async (codeToVerify?: string) => {
-    const rawCode = codeToVerify || digits.join('');
-    const code = rawCode.replace(/\D/g, '').trim();
-    setError(null);
-
-    if (code.length !== 6) {
-      setError('Please enter all 6 digits of your verification code.');
-      triggerShake();
-      return;
-    }
-
     setIsLoading(true);
 
     try {
       // 1. Verify code with Supabase
-      const verifyRes = await authService.verifySignupCode(email.trim().toLowerCase(), code);
+      const verifyRes = await authService.verifyCode(email, value);
 
       if (!verifyRes.success) {
         setIsLoading(false);
         setError(verifyRes.error || 'Invalid or expired verification code.');
         triggerShake();
-        // Full boxes would auto-submit a mixed code on the next keystroke.
-        setDigits(['', '', '', '', '', '']);
-        setTimeout(() => inputRefs.current[0]?.focus(), 50);
+        // Keep the code when only the connection failed, so it can be sent again.
+        if (verifyRes.failure?.code === 'code_invalid') setCode('');
         return;
       }
 
@@ -347,14 +253,14 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
     setIsResending(true);
     setError(null);
 
-    const res = await authService.resendVerificationCode(email.trim().toLowerCase(), 'signup');
+    const res = await authService.sendCode(email, 'signup');
     setIsResending(false);
 
     if (res.success) {
-      setResendCooldown(60);
-      setDigits(['', '', '', '', '', '']);
-      inputRefs.current[0]?.focus();
+      startResendCooldown(60);
+      setCode('');
     } else {
+      if (res.failure?.retryAfter) startResendCooldown(res.failure.retryAfter);
       setError(res.error || 'Could not resend code. Please try again.');
       triggerShake();
     }
@@ -418,6 +324,20 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
     try {
       const res = await authService.login(email.trim().toLowerCase(), signinPassword);
       if (!res.success || !res.user) {
+        // Right password, unconfirmed email: finish confirming here instead of a dead end.
+        if (res.failure?.code === 'email_not_confirmed') {
+          const sent = await authService.sendCode(email, 'signup');
+          setIsLoading(false);
+          if (sent.success || sent.failure?.retryAfter) {
+            startResendCooldown(sent.failure?.retryAfter ?? 60);
+            setCode('');
+            setStep('guest_verify');
+            return;
+          }
+          setError(sent.error || 'Could not send your code. Please try again.');
+          triggerShake();
+          return;
+        }
         setIsLoading(false);
         setError(res.error || 'Invalid email or password.');
         triggerShake();
@@ -541,9 +461,19 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
 
           {/* Error Alert */}
           {error && (
-            <div className="raf-alert error">
+            <div className="raf-alert error" role="alert">
               <AlertCircle size={16} style={{ flexShrink: 0 }} />
-              <span>{error}</span>
+              <span>
+                {error}
+                {accountExists && step === 'guest_form' && (
+                  <>
+                    {' '}
+                    <button type="button" className="auth-link-btn" onClick={() => { setError(null); setAccountExists(false); setStep('signin_inline'); }}>
+                      Sign in and continue
+                    </button>
+                  </>
+                )}
+              </span>
             </div>
           )}
 
@@ -640,7 +570,7 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
                     className="raf-input"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="At least 6 characters"
+                    placeholder="At least 8 characters"
                     minLength={6}
                     required
                   />
@@ -790,29 +720,14 @@ export const RequestAccessModalFlow: React.FC<RequestAccessModalFlowProps> = ({
               </div>
 
               {/* 6-Digit Code Inputs */}
-              <div className="raf-otp-wrap" onPaste={handlePasteOtp}>
-                {digits.map((digit, idx) => (
-                  <input
-                    key={idx}
-                    ref={(el) => { inputRefs.current[idx] = el; }}
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={1}
-                    className={`raf-otp-box ${digit ? 'filled' : ''}`}
-                    value={digit}
-                    onChange={(e) => handleDigitChange(idx, e.target.value)}
-                    onKeyDown={(e) => handleDigitKeyDown(idx, e)}
-                  />
-                ))}
-              </div>
+              <OtpInput autoFocus value={code} onValue={setCode} onComplete={(v) => void executeVerifyCode(v)} busy={isLoading} invalid={Boolean(error) && !code} />
 
               {/* Submit Verification */}
               <button
                 type="button"
                 className="raf-btn-primary"
-                onClick={() => void executeVerifyCode()}
-                disabled={isLoading || digits.join('').length !== 6}
+                onClick={() => void executeVerifyCode(code)}
+                disabled={isLoading || code.length !== 6}
               >
                 <span>{isLoading ? 'Verifying & Granting Access...' : 'Verify & Grant Access'}</span>
                 <ArrowRight size={16} />

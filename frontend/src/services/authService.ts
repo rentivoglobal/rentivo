@@ -4,6 +4,32 @@ import { supabase } from '../lib/supabase';
 import { APP_URL } from '../lib/config';
 import { localStore, roleFromSignup } from './localStore';
 import { renterProfileService } from './renterProfileService';
+import { AuthFailure, AuthFailureCode, AuthFailureError, failure, toAuthFailure, withTimeout } from '../lib/authErrors';
+import { forgetStoredSession } from '../lib/authStorage';
+import { isValidEmail, passwordProblem } from '../lib/authFlow';
+
+export interface AuthResult {
+  success: boolean;
+  user?: User;
+  /** Plain-language message, for callers that only show one line. */
+  error?: string;
+  /** Full failure state, for screens that offer a way forward. */
+  failure?: AuthFailure;
+  needsConfirmation?: boolean;
+}
+
+const fail = (value: AuthFailure): AuthResult => ({ success: false, error: value.message, failure: value });
+const invalid = (message: string): AuthResult => fail(failure('validation', { message }));
+const failWith = (code: AuthFailureCode): AuthResult => fail(failure(code));
+
+/** Runs an auth step so that every way it can break ends as an explained failure. */
+async function guarded(work: () => Promise<AuthResult>): Promise<AuthResult> {
+  try {
+    return await work();
+  } catch (err) {
+    return fail(toAuthFailure(err));
+  }
+}
 
 const PASSWORD_RECOVERY_SESSION_KEY = 'rentivo:password-recovery';
 
@@ -61,10 +87,63 @@ let cachedUser: User | null = null;
 async function fetchProfile(userId: string): Promise<User | null> {
   if (!supabase) return null;
   const { data, error } = await supabase.from('users').select('*').eq('id', userId).maybeSingle();
-  if (error || !data) return null;
+  if (error) {
+    // A dropped connection is not a sign-out: keep showing the person we already know.
+    if (cachedUser?.id === userId) return cachedUser;
+    const reason = toAuthFailure(error);
+    throw new AuthFailureError(reason.code === 'offline' ? reason : failure('server'));
+  }
+  if (!data) return null;
+  if ((data as { is_active?: boolean }).is_active === false) throw new AuthFailureError(failure('suspended'));
   const profile = mapProfile(data as never);
   cachedUser = profile;
   return profile;
+}
+
+async function endLocalSession(): Promise<void> {
+  cachedUser = null;
+  try {
+    const result = await supabase?.auth.signOut({ scope: 'local' });
+    if (result?.error) forgetStoredSession();
+  } catch {
+    forgetStoredSession();
+  }
+}
+
+/** Shared last step of every sign-in: a session is only useful with a working profile. */
+async function completeSignIn(userId: string): Promise<AuthResult> {
+  let profile: User | null;
+  try {
+    profile = await withTimeout(fetchProfile(userId));
+  } catch (err) {
+    const reason = toAuthFailure(err);
+    if (reason.code === 'suspended') await endLocalSession();
+    return fail(reason);
+  }
+  if (!profile) {
+    await endLocalSession();
+    return failWith('profile_missing');
+  }
+  if (profile.role === 'tenant' || profile.role === 'business_renter') {
+    void renterProfileService.syncGuestProfile(profile.id);
+  }
+  return { success: true, user: profile };
+}
+
+function demoVerify(cleanEmail: string, code: string): AuthResult {
+  if (code !== '123456') return fail(failure('code_invalid', { message: 'The demo code is 123456.' }));
+  const matched = Object.values(localStore.getUsers()).find((u) => u.email.toLowerCase() === cleanEmail);
+  const user: User = matched ?? {
+    id: localStore.createId('usr'),
+    name: 'Rentivo Member',
+    email: cleanEmail,
+    phone: '',
+    role: 'tenant',
+    favorites: [],
+    createdAt: new Date().toISOString()
+  };
+  localStore.setSession(user);
+  return { success: true, user };
 }
 
 export const authService = {
@@ -94,32 +173,24 @@ export const authService = {
     return u ? u.role === 'admin' : false;
   },
 
-  async login(email: string, password: string): Promise<{ success: boolean; user?: User; error?: string }> {
+  async login(email: string, password: string): Promise<AuthResult> {
     const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail) {
-      return { success: false, error: 'Please enter your registered email address.' };
-    }
-    if (!password) {
-      return { success: false, error: 'Please enter your password.' };
-    }
+    if (!cleanEmail) return invalid('Enter your email address.');
+    if (!password) return invalid('Enter your password.');
 
     if (!isLiveBackend) {
-      const users = localStore.getUsers();
-      const matched = Object.values(users).find((u) => u.email.toLowerCase() === cleanEmail);
-      if (!matched) {
-        return { success: false, error: 'Invalid email or password.' };
-      }
+      const matched = Object.values(localStore.getUsers()).find((u) => u.email.toLowerCase() === cleanEmail);
+      if (!matched) return failWith('invalid_credentials');
       localStore.setSession(matched);
       return { success: true, user: matched };
     }
-    if (!supabase) return { success: false, error: 'Authentication is not configured.' };
-    const { data, error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
-    if (error || !data.user) return { success: false, error: error?.message || 'Failed to sign in.' };
-    const profile = await fetchProfile(data.user.id);
-    if (profile && (profile.role === 'tenant' || profile.role === 'business_renter')) {
-      void renterProfileService.syncGuestProfile(profile.id);
-    }
-    return { success: true, user: profile || undefined };
+    const client = supabase;
+    if (!client) return failWith('not_configured');
+    return guarded(async () => {
+      const { data, error } = await withTimeout(client.auth.signInWithPassword({ email: cleanEmail, password }));
+      if (error || !data.user) return fail(toAuthFailure(error));
+      return completeSignIn(data.user.id);
+    });
   },
 
   async signup(input: {
@@ -129,7 +200,7 @@ export const authService = {
     role: UserRole;
     agencyName?: string;
     password?: string;
-  }): Promise<{ success: boolean; user?: User; error?: string; needsConfirmation?: boolean }> {
+  }): Promise<AuthResult> {
     // Whitelist allowed public signup roles (strictly prevent admin role escalation)
     const ALLOWED_SIGNUP_ROLES: UserRole[] = ['tenant', 'landlord', 'agent', 'business_renter'];
     const role: UserRole = ALLOWED_SIGNUP_ROLES.includes(input.role) ? roleFromSignup(input.role) : 'tenant';
@@ -137,17 +208,14 @@ export const authService = {
     const cleanName = input.fullName.trim();
     const cleanPhone = input.phone.trim();
 
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return { success: false, error: 'Please enter a valid email address.' };
-    }
-    if (!input.password || input.password.length < 8) {
-      return { success: false, error: 'Password must be at least 8 characters long.' };
-    }
+    if (!isValidEmail(cleanEmail)) return invalid('Enter a valid email address.');
+    const badPassword = passwordProblem(input.password || '');
+    if (badPassword) return invalid(badPassword);
 
     if (!isLiveBackend) {
       const users = localStore.getUsers();
       if (Object.values(users).some((u) => u.email.toLowerCase() === cleanEmail)) {
-        return { success: false, error: 'An account with this email already exists. Sign in instead.' };
+        return failWith('account_exists');
       }
       const user: User = {
         id: localStore.createId('usr'),
@@ -164,324 +232,133 @@ export const authService = {
       localStore.setSession(user);
       return { success: true, user };
     }
-    if (!supabase) return { success: false, error: 'Authentication is not configured.' };
-
-    const { data: signUpData, error: signUpErr } = await supabase.auth.signUp({
-      email: cleanEmail,
-      password: input.password || '',
-      options: {
-        data: {
-          full_name: cleanName,
-          phone: cleanPhone,
-          role,
-          agency_name: input.agencyName?.trim() || ''
-        }
+    const client = supabase;
+    if (!client) return failWith('not_configured');
+    return guarded(async () => {
+      const { data, error } = await withTimeout(
+        client.auth.signUp({
+          email: cleanEmail,
+          password: input.password || '',
+          options: {
+            emailRedirectTo: `${APP_URL}/auth/callback`,
+            data: { full_name: cleanName, phone: cleanPhone, role, agency_name: input.agencyName?.trim() || '' }
+          }
+        }),
+        25000,
+        'Your account may already have been created. Try signing in before you sign up again.'
+      );
+      if (error) return fail(toAuthFailure(error));
+      if (data.session?.user) return completeSignIn(data.session.user.id);
+      if (data.user) {
+        // With confirmation on, Supabase hides existing accounts: it returns a user with no
+        // identities and sends no email, so waiting for a code would leave the person stuck.
+        if (data.user.identities?.length === 0) return failWith('account_exists');
+        return { success: true, needsConfirmation: true };
       }
+      return failWith('unknown');
     });
-
-    if (signUpErr) {
-      const msg = signUpErr.message || '';
-      if (
-        msg.toLowerCase().includes('already registered') ||
-        msg.toLowerCase().includes('already exists') ||
-        msg.toLowerCase().includes('user already exists') ||
-        (signUpErr as any).status === 422
-      ) {
-        return { success: false, error: 'An account with this email already exists. Please sign in instead.' };
-      }
-
-      return { success: false, error: signUpErr.message || 'Failed to create account.' };
-    }
-
-    if (signUpData?.user && !signUpData.session) {
-      // With confirmation on, Supabase hides existing accounts: it returns a user with no
-      // identities and sends no email, so waiting for a code would leave the person stuck.
-      if (signUpData.user.identities?.length === 0) {
-        return { success: false, error: 'An account with this email already exists. Please sign in instead.' };
-      }
-      return { success: true, needsConfirmation: true };
-    }
-
-    if (signUpData?.session?.user) {
-      const profile = await fetchProfile(signUpData.session.user.id);
-      if (profile && (profile.role === 'tenant' || profile.role === 'business_renter')) {
-        void renterProfileService.syncGuestProfile(profile.id);
-      }
-      return { success: true, user: profile || undefined };
-    }
-
-    return { success: false, error: 'Account creation did not start a session. Please try again.' };
   },
 
-  async verifySignupCode(email: string, token: string): Promise<{ success: boolean; user?: User; error?: string }> {
+  /** Confirms a 6-digit code from a sign-up or sign-in email. */
+  async verifyCode(email: string, token: string): Promise<AuthResult> {
     const cleanEmail = email.trim().toLowerCase();
-    const cleanToken = token.replace(/\D/g, '').trim();
-
-    // 1. Strict 6-digit validation
-    if (cleanToken.length !== 6) {
-      return { success: false, error: 'Verification code must be exactly 6 digits.' };
-    }
-
-    if (!isLiveBackend || !supabase) {
-      // In local demo mode, only accept demo code '123456'
-      if (cleanToken !== '123456') {
-        return { success: false, error: 'Invalid verification code. (Demo code is 123456)' };
-      }
-      const users = localStore.getUsers();
-      const matched = Object.values(users).find(u => u.email.toLowerCase() === cleanEmail);
-      const user: User = matched ? {
-        id: matched.id,
-        name: matched.name,
-        email: matched.email,
-        phone: matched.phone,
-        role: matched.role,
-        agencyName: matched.agencyName,
-        favorites: matched.favorites || [],
-        createdAt: matched.createdAt
-      } : {
-        id: localStore.createId('usr'),
-        name: 'Rentivo Member',
-        email: cleanEmail,
-        phone: '',
-        role: 'tenant',
-        favorites: [],
-        createdAt: new Date().toISOString()
-      };
-      localStore.setSession(user);
-      return { success: true, user };
-    }
-
-    // 2. Real Supabase verification (type: 'signup')
-    let { data, error } = await supabase.auth.verifyOtp({
-      email: cleanEmail,
-      token: cleanToken,
-      type: 'signup'
+    const code = token.replace(/\D/g, '');
+    if (code.length !== 6) return invalid('Enter all 6 digits of your code.');
+    const client = supabase;
+    if (!isLiveBackend || !client) return demoVerify(cleanEmail, code);
+    return guarded(async () => {
+      // 'email' covers both sign-up and sign-in codes. Trying several types would spend
+      // two of the person's limited attempts on every mistake.
+      const { data, error } = await withTimeout(
+        client.auth.verifyOtp({ email: cleanEmail, token: code, type: 'email' })
+      );
+      if (error || !data.user) return fail(toAuthFailure(error));
+      return completeSignIn(data.user.id);
     });
-
-    // If 'signup' fails, fallback try 'email' (some Supabase email configs use 'email' OTP)
-    if (error) {
-      const retry = await supabase.auth.verifyOtp({
-        email: cleanEmail,
-        token: cleanToken,
-        type: 'email'
-      });
-      if (!retry.error && retry.data?.user) {
-        data = retry.data;
-        error = null;
-      }
-    }
-
-    if (error || !data?.user) {
-      return {
-        success: false,
-        error: error?.message || 'Invalid or expired verification code. Please check your email or request a new code.'
-      };
-    }
-
-    const profile = await fetchProfile(data.user.id);
-    if (profile && (profile.role === 'tenant' || profile.role === 'business_renter')) {
-      void renterProfileService.syncGuestProfile(profile.id);
-    }
-
-    return { success: true, user: profile || undefined };
   },
 
-  async verifyLoginCode(email: string, token: string): Promise<{ success: boolean; user?: User; error?: string }> {
+  async sendCode(email: string, type: 'signup' | 'login'): Promise<AuthResult> {
     const cleanEmail = email.trim().toLowerCase();
-    const cleanToken = token.replace(/\D/g, '').trim();
-
-    // 1. Strict 6-digit validation
-    if (cleanToken.length !== 6) {
-      return { success: false, error: 'Login code must be exactly 6 digits.' };
-    }
-
-    if (!isLiveBackend || !supabase) {
-      // In local demo mode, only accept demo code '123456'
-      if (cleanToken !== '123456') {
-        return { success: false, error: 'Invalid login code. (Demo code is 123456)' };
-      }
-      const users = localStore.getUsers();
-      const matched = Object.values(users).find(u => u.email.toLowerCase() === cleanEmail);
-      const user: User = matched ? {
-        id: matched.id,
-        name: matched.name,
-        email: matched.email,
-        phone: matched.phone,
-        role: matched.role,
-        agencyName: matched.agencyName,
-        favorites: matched.favorites || [],
-        createdAt: matched.createdAt
-      } : {
-        id: localStore.createId('usr'),
-        name: 'Rentivo Member',
-        email: cleanEmail,
-        phone: '',
-        role: 'tenant',
-        favorites: [],
-        createdAt: new Date().toISOString()
-      };
-      localStore.setSession(user);
-      return { success: true, user };
-    }
-
-    // 2. Real Supabase verification (type: 'email')
-    let { data, error } = await supabase.auth.verifyOtp({
-      email: cleanEmail,
-      token: cleanToken,
-      type: 'email'
+    if (!isValidEmail(cleanEmail)) return invalid('Enter a valid email address.');
+    const client = supabase;
+    if (!isLiveBackend || !client) return { success: true };
+    return guarded(async () => {
+      const emailRedirectTo = `${APP_URL}/auth/callback`;
+      const { error } = await withTimeout(
+        type === 'signup'
+          ? client.auth.resend({ type: 'signup', email: cleanEmail, options: { emailRedirectTo } })
+          : client.auth.signInWithOtp({ email: cleanEmail, options: { emailRedirectTo, shouldCreateUser: false } })
+      );
+      // Do not reveal which addresses have accounts; the code screen explains both cases.
+      if (error && (error.code === 'otp_disabled' || error.code === 'user_not_found')) return { success: true };
+      return error ? fail(toAuthFailure(error)) : { success: true };
     });
-
-    // Fallback try type: 'magiclink'
-    if (error) {
-      const retry = await supabase.auth.verifyOtp({
-        email: cleanEmail,
-        token: cleanToken,
-        type: 'magiclink'
-      });
-      if (!retry.error && retry.data?.user) {
-        data = retry.data;
-        error = null;
-      }
-    }
-
-    if (error || !data?.user) {
-      return {
-        success: false,
-        error: error?.message || 'Invalid or expired login code. Please request a new code.'
-      };
-    }
-
-    const profile = await fetchProfile(data.user.id);
-    if (profile && (profile.role === 'tenant' || profile.role === 'business_renter')) {
-      void renterProfileService.syncGuestProfile(profile.id);
-    }
-
-    return { success: true, user: profile || undefined };
   },
 
-  async sendLoginCode(email: string): Promise<{ success: boolean; error?: string }> {
+  async requestPasswordReset(email: string): Promise<AuthResult> {
     const cleanEmail = email.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return { success: false, error: 'Please enter a valid email address.' };
-    }
-    if (!isLiveBackend || !supabase) {
-      return { success: true };
-    }
-    const { error } = await supabase.auth.signInWithOtp({
-      email: cleanEmail,
-      options: {
-        emailRedirectTo: `${APP_URL}/auth/callback`,
-        shouldCreateUser: false
-      }
-    });
-    if (error) return { success: false, error: error.message };
-    return { success: true };
-  },
-
-  async resendVerificationCode(email: string, type: 'signup' | 'login'): Promise<{ success: boolean; error?: string }> {
-    const cleanEmail = email.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return { success: false, error: 'Please enter a valid email address.' };
-    }
-    if (!isLiveBackend || !supabase) {
-      return { success: true };
-    }
-    if (type === 'signup') {
-      const { error } = await supabase.auth.resend({
-        type: 'signup',
-        email: cleanEmail
-      });
-      if (error) return { success: false, error: error.message };
-      return { success: true };
-    } else {
-      const { error } = await supabase.auth.signInWithOtp({
-        email: cleanEmail,
-        options: {
-          emailRedirectTo: `${APP_URL}/auth/callback`,
-          shouldCreateUser: false
-        }
-      });
-      if (error) return { success: false, error: error.message };
-      return { success: true };
-    }
-  },
-
-  async sendMagicLink(email: string): Promise<{ success: boolean; error?: string }> {
-    if (!isLiveBackend || !supabase) {
-      return { success: false, error: 'Magic links require Supabase Auth. Use email and password locally.' };
-    }
-    const cleanEmail = email.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return { success: false, error: 'Please enter a valid email address.' };
-    }
-    const { error } = await supabase.auth.signInWithOtp({
-      email: cleanEmail,
-      options: {
-        emailRedirectTo: `${APP_URL}/auth/callback`,
-        shouldCreateUser: false
-      }
-    });
-    if (error) return { success: false, error: error.message };
-    return { success: true };
-  },
-
-  async requestPasswordReset(email: string): Promise<{ success: boolean; error?: string }> {
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return { success: false, error: 'Please enter a valid email address.' };
-    }
-    if (!isLiveBackend || !supabase) {
-      return { success: true };
-    }
+    if (!isValidEmail(cleanEmail)) return invalid('Enter a valid email address.');
+    const client = supabase;
+    if (!isLiveBackend || !client) return { success: true };
     clearPasswordRecoverySession();
-    const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-      redirectTo: `${APP_URL}/reset-password`
+    return guarded(async () => {
+      const { error } = await withTimeout(
+        client.auth.resetPasswordForEmail(cleanEmail, { redirectTo: `${APP_URL}/reset-password` })
+      );
+      return error ? fail(toAuthFailure(error)) : { success: true };
     });
-    if (error) return { success: false, error: error.message };
-    return { success: true };
+  },
+
+  /** Waits for the email link in the address bar to be processed and reports why it failed. */
+  async finishLink(): Promise<AuthFailure | null> {
+    if (!isLiveBackend || !supabase) return null;
+    try {
+      const { error } = await withTimeout(supabase.auth.initialize());
+      return error ? toAuthFailure(error) : null;
+    } catch (err) {
+      return toAuthFailure(err);
+    }
   },
 
   async hasActiveRecoverySession(): Promise<boolean> {
-    if (!isLiveBackend || !supabase) {
-      return Boolean(localStore.getSession());
-    }
+    if (!isLiveBackend || !supabase) return Boolean(localStore.getSession());
     if (typeof window === 'undefined') return false;
     const recoveryRedirect = isPasswordRecoveryRedirect();
-    const { data, error } = await supabase.auth.getSession();
+    const { data, error } = await withTimeout(supabase.auth.getSession());
     if (error) throw error;
     if (recoveryRedirect && data.session?.user) markPasswordRecoverySession();
     let hasRecoveryMarker = false;
     try {
       hasRecoveryMarker = window.sessionStorage.getItem(PASSWORD_RECOVERY_SESSION_KEY) === 'true';
-    } catch (error) {
-      console.warn('Could not read password recovery state:', error);
+    } catch (err) {
+      console.warn('Could not read password recovery state:', err);
     }
-    if (!hasRecoveryMarker) return false;
-    return Boolean(data.session?.user);
+    return hasRecoveryMarker && Boolean(data.session?.user);
   },
 
-  async updatePassword(password: string): Promise<{ success: boolean; error?: string }> {
-    if (!password || password.length < 8) {
-      return { success: false, error: 'New password must be at least 8 characters long.' };
+  async updatePassword(password: string): Promise<AuthResult> {
+    const problem = passwordProblem(password);
+    if (problem) return invalid(problem);
+    const client = supabase;
+    if (!isLiveBackend || !client) {
+      return localStore.getSession() ? { success: true } : failWith('session_expired');
     }
-
-    if (!isLiveBackend || !supabase) {
-      const session = localStore.getSession();
-      if (!session) return { success: false, error: 'No active reset session. Please request a new reset link.' };
+    return guarded(async () => {
+      const { error } = await withTimeout(client.auth.updateUser({ password }));
+      if (error) return fail(toAuthFailure(error));
+      clearPasswordRecoverySession();
+      // Someone who knew the old password should not stay signed in elsewhere.
+      await client.auth.signOut({ scope: 'others' }).catch(() => undefined);
       return { success: true };
-    }
-
-    const { error } = await supabase.auth.updateUser({ password });
-    if (error) return { success: false, error: error.message || 'Failed to update password. Reset link may have expired.' };
-    clearPasswordRecoverySession();
-    return { success: true };
+    });
   },
 
-  async updateProfile(name: string, phone: string, email: string, extras?: { preferredArea?: string; emailAlerts?: boolean }): Promise<User | null> {
+  // The sign-in email is owned by Supabase Auth, so it is not editable through the profile.
+  async updateProfile(name: string, phone: string, extras?: { preferredArea?: string; emailAlerts?: boolean }): Promise<User | null> {
     if (!isLiveBackend) {
       const user = localStore.getSession();
       if (!user) return null;
-      const updated = { ...user, name, phone, email };
+      const updated = { ...user, name, phone };
       localStore.setSession(updated);
       const users = localStore.getUsers();
       if (users[user.id]) {
@@ -499,7 +376,6 @@ export const authService = {
       .update({
         full_name: name,
         phone,
-        email,
         preferred_area: extras?.preferredArea,
         email_alerts: extras?.emailAlerts,
         updated_at: new Date().toISOString()
@@ -522,9 +398,7 @@ export const authService = {
   async logout(): Promise<void> {
     cachedUser = null;
     clearPasswordRecoverySession();
-    if (isLiveBackend && supabase) {
-      await supabase.auth.signOut();
-    }
+    if (isLiveBackend && supabase) await endLocalSession();
     localStore.setSession(null);
   },
 

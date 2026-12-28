@@ -217,7 +217,7 @@ export const ListerDashboardPage: React.FC<ListerDashboardPageProps> = ({
     if (!user) return;
     setAccSaving(true);
     try {
-      const updated = await authService.updateProfile(accName, accPhone, accEmail, {
+      const updated = await authService.updateProfile(accName, accPhone, {
         preferredArea: accPreferredArea,
         emailAlerts: accEmailAlerts
       });
@@ -1929,10 +1929,10 @@ export const ListerDashboardPage: React.FC<ListerDashboardPageProps> = ({
                       type="email"
                       className="input"
                       value={accEmail}
-                      onChange={(e) => setAccEmail(e.target.value)}
-                      placeholder="e.g. landlord@example.com"
-                      required
+                      readOnly
+                      aria-describedby="accEmailHint"
                     />
+                    <small id="accEmailHint">You sign in with this email. Contact support to change it.</small>
                   </div>
 
                   <div className="field">
