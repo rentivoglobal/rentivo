@@ -1,4 +1,5 @@
 import { cors, BREVO_API_KEY, DEFAULT_SENDER, supabaseAdmin } from "./common.ts";
+import { getCaller } from "../_shared/http.ts";
 import {
   generateLandlordVacancyCheckEmailHtml,
   generateAvailabilityEmailHtml,
@@ -22,42 +23,13 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const { template, recipientEmail, recipientName = "Rentivo Member", data = {} } = body;
 
-    if (template === "admin_invitation") {
-      if (!supabaseAdmin) {
-        return new Response(JSON.stringify({ success: false, error: "Admin invitation email is not configured." }), {
-          status: 503,
-          headers: { ...cors, "Content-Type": "application/json" }
-        });
-      }
-
-      const accessToken = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
-      if (!accessToken) {
-        return new Response(JSON.stringify({ success: false, error: "Sign in as an administrator to send invitations." }), {
-          status: 401,
-          headers: { ...cors, "Content-Type": "application/json" }
-        });
-      }
-
-      const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(accessToken);
-      if (authError || !authData.user) {
-        return new Response(JSON.stringify({ success: false, error: "Your administrator session is invalid or expired." }), {
-          status: 401,
-          headers: { ...cors, "Content-Type": "application/json" }
-        });
-      }
-
-      const { data: profile, error: profileError } = await supabaseAdmin
-        .from("users")
-        .select("role, is_active")
-        .eq("id", authData.user.id)
-        .maybeSingle();
-      if (profileError) throw profileError;
-      if (!profile || profile.role !== "admin" || !profile.is_active) {
-        return new Response(JSON.stringify({ success: false, error: "Only active administrators can send team invitations." }), {
-          status: 403,
-          headers: { ...cors, "Content-Type": "application/json" }
-        });
-      }
+    // Whoever can call this can send mail as Rentivo, so only the team may.
+    const caller = await getCaller(req);
+    if (caller?.role !== "admin") {
+      return new Response(JSON.stringify({ success: false, error: "Only the Rentivo team can send this." }), {
+        status: 401,
+        headers: { ...cors, "Content-Type": "application/json" }
+      });
     }
 
     if (!recipientEmail) {

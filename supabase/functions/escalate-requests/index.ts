@@ -1,26 +1,18 @@
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { adminClient, cors, json } from "../_shared/http.ts";
+import { sendWaitingEmails } from "../_shared/notifications.ts";
 
-const cors = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, GET, OPTIONS"
-};
-
+// Runs the timed rules (reminders, pauses, ended plans) and sends the emails they create.
+// Safe to call at any time: every rule only acts once on each thing.
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-
   try {
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL") ?? "",
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""
-    );
-    const { data, error } = await supabase.rpc("escalate_stale_requests", { p_hours: 2 });
-    if (error) return new Response(JSON.stringify({ error: error.message }), { status: 400, headers: cors });
-    return new Response(JSON.stringify({ escalated: data }), { headers: { ...cors, "Content-Type": "application/json" } });
-  } catch (err: any) {
-    return new Response(JSON.stringify({ error: err?.message || "Internal error" }), {
-      status: 500,
-      headers: cors
-    });
+    const db = adminClient();
+    const { data, error } = await db.rpc("run_scheduled_rules");
+    if (error) throw error;
+    const emails = await sendWaitingEmails(db);
+    return json({ rules: data, emails });
+  } catch (err) {
+    console.error("escalate-requests:", err);
+    return json({ error: "The timed rules could not run." }, 500);
   }
 });

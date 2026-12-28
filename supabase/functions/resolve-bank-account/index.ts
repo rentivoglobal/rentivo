@@ -1,137 +1,52 @@
-const cors = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, GET, OPTIONS"
-};
+import { adminClient, cors, getCaller, isLister, json, paystack, PAYSTACK_SECRET_KEY } from "../_shared/http.ts";
+
+const MAX_CHECKS_PER_DAY = 10;
+const words = (name: string) => name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().split(/[^A-Z]+/).filter((w) => w.length > 1);
+
+/** Two names in common, or the only one there is. Banks put names in any order and add middle names. */
+export function namesMatch(theirs: string, bank: string): boolean {
+  const bankWords = new Set(words(bank));
+  const own = [...new Set(words(theirs))];
+  const same = own.filter((w) => bankWords.has(w)).length;
+  return own.length > 0 && same >= Math.min(2, own.length);
+}
 
 Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: cors });
-  }
-
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
-    const PAYSTACK_SECRET_KEY = Deno.env.get("PAYSTACK_SECRET_KEY") || "";
-    if (!PAYSTACK_SECRET_KEY) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "PAYSTACK_SECRET_KEY secret is not configured in Supabase. Please set it in Supabase Project Settings > Edge Functions."
-        }),
-        {
-          status: 500,
-          headers: { ...cors, "Content-Type": "application/json" }
-        }
-      );
+    const db = adminClient();
+    // Looking up whose account a number belongs to must never be open to the public.
+    const caller = await getCaller(req, db);
+    if (!caller || !isLister(caller)) return json({ error: "Sign in with a landlord or agent account." }, 401);
+    if (!PAYSTACK_SECRET_KEY) return json({ error: "The bank check is not working right now.", unavailable: true }, 503);
+
+    const { accountNumber = "", bankCode = "" } = await req.json().catch(() => ({}));
+    if (!/^\d{10}$/.test(String(accountNumber))) return json({ error: "Account numbers have 10 digits. Check yours." }, 400);
+    if (!/^\w{2,10}$/.test(String(bankCode))) return json({ error: "Pick your bank." }, 400);
+
+    const { data: before } = await db.from("bank_name_checks").select("checks_today, checked_at").eq("user_id", caller.id).maybeSingle();
+    const sameDay = before && new Date(before.checked_at).toDateString() === new Date().toDateString();
+    const checksToday = (sameDay ? before.checks_today : 0) + 1;
+    if (checksToday > MAX_CHECKS_PER_DAY) {
+      return json({ error: "You have checked a lot of accounts today. Send us a bank letter instead, or try tomorrow.", unavailable: true }, 429);
     }
 
-    const { accountNumber, bankCode, bankName, listerName } = await req.json().catch(() => ({}));
-
-    const cleanAcc = (accountNumber || "").toString().trim();
-    const cleanBankCode = (bankCode || "").toString().trim();
-
-    if (!cleanAcc || cleanAcc.length !== 10 || !/^\d{10}$/.test(cleanAcc)) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "Please provide a valid 10-digit NUBAN account number."
-        }),
-        {
-          status: 400,
-          headers: { ...cors, "Content-Type": "application/json" }
-        }
-      );
+    const result = await paystack(`/bank/resolve?account_number=${accountNumber}&bank_code=${bankCode}`).catch(() => null);
+    if (!result) return json({ error: "The bank check is not working right now.", unavailable: true }, 503);
+    const accountName = String(result.data?.account_name || "").trim();
+    if (!result.ok || !accountName) {
+      return json({ error: "We could not find that account. Check the number and the bank." }, 400);
     }
 
-    if (!cleanBankCode) {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "Please select a bank with a valid bank code."
-        }),
-        {
-          status: 400,
-          headers: { ...cors, "Content-Type": "application/json" }
-        }
-      );
-    }
-
-    // Call Paystack Bank NUBAN Resolution API
-    const paystackUrl = `https://api.paystack.co/bank/resolve?account_number=${encodeURIComponent(cleanAcc)}&bank_code=${encodeURIComponent(cleanBankCode)}`;
-    const paystackRes = await fetch(paystackUrl, {
-      method: "GET",
-      headers: {
-        "Authorization": `Bearer ${PAYSTACK_SECRET_KEY}`,
-        "Content-Type": "application/json",
-        "Accept": "application/json"
-      }
+    const matched = namesMatch(caller.full_name, accountName);
+    const { error } = await db.from("bank_name_checks").upsert({
+      user_id: caller.id, bank_code: bankCode, account_number: accountNumber, account_name: accountName,
+      name_compared: caller.full_name, matched, checks_today: checksToday, checked_at: new Date().toISOString()
     });
-
-    const paystackJson = await paystackRes.json().catch(() => null);
-
-    if (!paystackRes.ok || !paystackJson?.status || !paystackJson?.data?.account_name) {
-      const errMsg = paystackJson?.message || "Could not resolve account name. Please verify your 10-digit account number and bank.";
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: errMsg
-        }),
-        {
-          status: 400,
-          headers: { ...cors, "Content-Type": "application/json" }
-        }
-      );
-    }
-
-    const resolvedAccountName = paystackJson.data.account_name.trim();
-
-    // Calculate name match similarity between lister's entered profile name and official bank account name
-    const cleanListerName = (listerName || "").toString().trim().toUpperCase();
-    const cleanResolvedName = resolvedAccountName.toUpperCase();
-
-    const listerTokens = cleanListerName.split(/[^A-Z0-9]+/).filter((t) => t.length > 1);
-    const resolvedTokens = cleanResolvedName.split(/[^A-Z0-9]+/).filter((t) => t.length > 1);
-
-    let matchedTokenCount = 0;
-    for (const token of listerTokens) {
-      if (resolvedTokens.some((r) => r.includes(token) || token.includes(r))) {
-        matchedTokenCount++;
-      }
-    }
-
-    const similarity = listerTokens.length > 0 
-      ? Math.round((matchedTokenCount / listerTokens.length) * 100) 
-      : 100;
-
-    const isMatch = similarity >= 50;
-    const maskedAccount = cleanAcc.slice(0, 2) + "******" + cleanAcc.slice(8);
-
-    return new Response(
-      JSON.stringify({
-        success: true,
-        accountName: resolvedAccountName,
-        accountNumber: cleanAcc,
-        bankCode: cleanBankCode,
-        bankName: bankName || "Selected Bank",
-        matched: isMatch,
-        similarity,
-        maskedAccount
-      }),
-      {
-        status: 200,
-        headers: { ...cors, "Content-Type": "application/json" }
-      }
-    );
-  } catch (err: any) {
-    return new Response(
-      JSON.stringify({
-        success: false,
-        error: err?.message || "An unexpected error occurred during account resolution."
-      }),
-      {
-        status: 500,
-        headers: { ...cors, "Content-Type": "application/json" }
-      }
-    );
+    if (error) throw error;
+    return json({ accountName, matched });
+  } catch (err) {
+    console.error("resolve-bank-account:", err);
+    return json({ error: "The bank check is not working right now.", unavailable: true }, 500);
   }
 });
-

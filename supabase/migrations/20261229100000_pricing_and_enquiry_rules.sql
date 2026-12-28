@@ -75,12 +75,14 @@ CREATE POLICY "promotions_read_own_or_team" ON public.listing_promotions FOR SEL
 -- 3. Which plan someone is really on, and how many listings it allows
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION private.current_subscription(p_user_id UUID) RETURNS public.subscriptions
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, private, pg_temp AS $$
   -- Someone who cancelled keeps what they paid for until the period ends.
   SELECT s.* FROM public.subscriptions s
   WHERE s.user_id = p_user_id AND s.audience = 'lister'
     AND s.status IN ('active', 'non-renewing', 'attention', 'cancelled')
-    AND (s.current_period_end > NOW() OR s.grace_until > NOW())
+    AND (s.current_period_end > NOW() OR s.grace_until > NOW()
+      -- A renewal can arrive late, so an active plan is never dropped the moment its month ends.
+      OR (s.status = 'active' AND s.current_period_end > NOW() - make_interval(days => private.setting('payment_grace_days'))))
   ORDER BY (s.status <> 'cancelled') DESC, s.created_at DESC LIMIT 1;
 $$;
 
@@ -266,6 +268,8 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, private, pg_temp AS 
 BEGIN
   IF NEW.audience = 'lister' AND NEW.status = 'active' THEN
     PERFORM private.restore_plan_paused(NEW.user_id);
+    -- Moving to a smaller plan leaves more live than it allows.
+    PERFORM private.pause_over_limit(NEW.user_id);
   END IF;
   RETURN NULL;
 END $$;
@@ -629,3 +633,25 @@ GRANT EXECUTE ON FUNCTION public.choose_listings_to_keep(UUID[]), public.use_fea
   public.get_unlocked_lister_contact(UUID), public.admin_moderate_listing(UUID, TEXT, TEXT), public.can_create_lister_listing(UUID) TO authenticated;
 REVOKE EXECUTE ON FUNCTION private.pause_over_limit(UUID), private.restore_plan_paused(UUID) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_enquiry_by_token(TEXT), public.verify_availability_token(TEXT, TEXT), public.get_listing_state(UUID) TO anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 8. Home checks: record what was decided and tell the landlord. These used to happen in the browser.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION private.on_verification_change() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, private, pg_temp AS $$
+DECLARE v_owner UUID; v_title TEXT;
+BEGIN
+  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN RETURN NULL; END IF;
+  PERFORM private.audit('home_check_' || NEW.status, 'verification_request', NEW.id, jsonb_build_object('notes', NEW.decision_notes));
+  SELECT owner_user_id, title INTO v_owner, v_title FROM public.listings WHERE id = NEW.listing_id;
+  IF NEW.status::text = 'completed' THEN
+    PERFORM private.notify(v_owner, 'home_check', '"' || v_title || '" passed its check', 'Renters now see the checked badge on this home.', '/lister/listings', 'See the listing');
+  ELSIF NEW.status::text = 'changes_requested' THEN
+    PERFORM private.notify(v_owner, 'home_check', 'Something to fix at "' || v_title || '"', COALESCE(NULLIF(NEW.decision_notes, ''), 'Open the listing to see what we found.'), '/lister/listings', 'See what to fix');
+  ELSIF NEW.status::text = 'rejected' THEN
+    PERFORM private.notify(v_owner, 'home_check', '"' || v_title || '" did not pass its check', COALESCE(NULLIF(NEW.decision_notes, ''), 'Reply to this email and we will explain.'), '/lister/listings', 'See the listing');
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER verification_requests_tell_owner AFTER UPDATE OF status ON public.verification_requests
+  FOR EACH ROW EXECUTE FUNCTION private.on_verification_change();

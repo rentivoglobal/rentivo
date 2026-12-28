@@ -1,154 +1,54 @@
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { adminClient, APP_URL, cors, getCaller, isLister, json, paystack, PAYSTACK_SECRET_KEY } from "../_shared/http.ts";
 
-const cors = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS"
-};
-
-const secret = Deno.env.get("PAYSTACK_SECRET_KEY") || "";
-const appUrl = Deno.env.get("APP_URL") || "https://www.rentivos.com.ng";
-
+/** Starts a payment for a plan ({ planCode }) or for boosting one listing ({ boostListingId }). */
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-  if (req.method !== "POST") return new Response("method not allowed", { status: 405, headers: cors });
-
   try {
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL") || "",
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || ""
-    );
-    const token = (req.headers.get("Authorization") || "").replace("Bearer ", "");
-    const { data: auth } = await supabase.auth.getUser(token);
-    if (!auth.user) {
-      return new Response(JSON.stringify({ error: "Unauthorized: Please sign in." }), {
-        status: 401,
-        headers: { ...cors, "Content-Type": "application/json" }
-      });
-    }
+    const db = adminClient();
+    const caller = await getCaller(req, db);
+    if (!caller || !isLister(caller)) return json({ error: "Only landlords and agents pay on Rentivo. Renters never do." }, 401);
+    if (!PAYSTACK_SECRET_KEY) return json({ error: "Payments are not working right now. Nothing was charged." }, 503);
+    const { planCode, boostListingId } = await req.json().catch(() => ({}));
 
-    const { planCode } = await req.json();
-    if (!planCode) {
-      return new Response(JSON.stringify({ error: "planCode is required." }), {
-        status: 400,
-        headers: { ...cors, "Content-Type": "application/json" }
-      });
-    }
-    if (!secret) {
-      return new Response(JSON.stringify({ error: "Recurring payments are not configured." }), {
-        status: 503,
-        headers: { ...cors, "Content-Type": "application/json" }
-      });
-    }
+    let amount: number;
+    let reference: string;
+    let metadata: Record<string, unknown>;
+    let plan: string | undefined;
+    const stamp = `${caller.id.slice(0, 8)}_${Date.now()}`;
 
-    const { data: plan } = await supabase
-      .from("subscription_plans")
-      .select("id, code, name, audience, amount_kobo, paystack_plan_code, is_free, is_active")
-      .eq("code", planCode)
-      .eq("is_active", true)
-      .maybeSingle();
-
-    if (!plan || plan.is_free) {
-      return new Response(JSON.stringify({ error: "This plan is not configured for recurring billing yet." }), {
-        status: 400,
-        headers: { ...cors, "Content-Type": "application/json" }
-      });
-    }
-
-    const { data: user } = await supabase
-      .from("users")
-      .select("role")
-      .eq("id", auth.user.id)
-      .maybeSingle();
-    const expectedAudience = user?.role === "landlord" || user?.role === "agent" ? "lister" : "renter";
-    if (plan.audience !== expectedAudience) {
-      return new Response(JSON.stringify({ error: "This plan is not available for your account type." }), {
-        status: 400,
-        headers: { ...cors, "Content-Type": "application/json" }
-      });
-    }
-
-    let paystackPlanCode = plan.paystack_plan_code as string | null;
-    if (!paystackPlanCode) {
-      const createPlanResponse = await fetch("https://api.paystack.co/plan", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${secret}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          name: `${plan.name} - Monthly`,
-          amount: plan.amount_kobo,
-          interval: "monthly",
-          currency: "NGN"
-        })
-      });
-      const createdPlan = await createPlanResponse.json();
-      paystackPlanCode = createdPlan.data?.plan_code || null;
-
-      if (!createPlanResponse.ok || !createdPlan.status || !paystackPlanCode) {
-        return new Response(JSON.stringify({
-          error: createdPlan.message || "Unable to create the recurring billing plan."
-        }), {
-          status: 400,
-          headers: { ...cors, "Content-Type": "application/json" }
-        });
+    if (boostListingId) {
+      const { data: listing } = await db.from("listings").select("id").eq("id", boostListingId).eq("owner_user_id", caller.id).eq("status", "active").maybeSingle();
+      if (!listing) return json({ error: "Only a live listing can be boosted." }, 400);
+      const { data: price } = await db.from("app_settings").select("value").eq("key", "boost_price_kobo").single();
+      if (!price) throw new Error("No boost price is set");
+      amount = price.value;
+      reference = `boost_${stamp}`;
+      metadata = { kind: "boost", userId: caller.id, listingId: listing.id };
+    } else {
+      const { data: row } = await db.from("subscription_plans").select("id, code, name, audience, amount_kobo, paystack_plan_code, is_free")
+        .eq("code", String(planCode || "")).eq("is_active", true).maybeSingle();
+      if (!row || row.is_free || row.audience !== "lister") return json({ error: "Pick one of the plans shown." }, 400);
+      plan = row.paystack_plan_code || undefined;
+      if (!plan) {
+        const made = await paystack("/plan", { method: "POST", body: { name: `Rentivo ${row.name}, monthly`, amount: row.amount_kobo, interval: "monthly", currency: "NGN" } });
+        if (!made.ok || !made.data?.plan_code) throw new Error(`Paystack plan was not created: ${made.message}`);
+        plan = made.data.plan_code as string;
+        const { error } = await db.from("subscription_plans").update({ paystack_plan_code: plan }).eq("id", row.id);
+        if (error) throw error;
       }
-
-      const { error: planUpdateError } = await supabase
-        .from("subscription_plans")
-        .update({ paystack_plan_code: paystackPlanCode })
-        .eq("id", plan.id);
-
-      if (planUpdateError) {
-        console.error("Unable to store Paystack plan code:", planUpdateError);
-        return new Response(JSON.stringify({
-          error: "The recurring plan was created but could not be saved."
-        }), {
-          status: 500,
-          headers: { ...cors, "Content-Type": "application/json" }
-        });
-      }
+      amount = row.amount_kobo;
+      reference = `sub_${stamp}`;
+      metadata = { kind: "plan", userId: caller.id, planCode: row.code };
     }
 
-    const reference = `sub_${auth.user.id.slice(0, 8)}_${Date.now()}`;
-    const response = await fetch("https://api.paystack.co/transaction/initialize", {
+    const started = await paystack("/transaction/initialize", {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${secret}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        email: auth.user.email,
-        amount: plan.amount_kobo,
-        currency: "NGN",
-        plan: paystackPlanCode,
-        reference,
-        metadata: { userId: auth.user.id, planCode: plan.code, subscriptionPlanId: plan.id },
-        callback_url: `${appUrl.replace(/\/$/, "")}/${plan.audience === "lister" ? "lister" : "account"}/subscription?plan=${encodeURIComponent(plan.code)}`
-      })
+      body: { email: caller.email, amount, currency: "NGN", plan, reference, metadata, callback_url: `${APP_URL}/lister/payment` }
     });
-    const payload = await response.json();
-    if (!response.ok || !payload.status) {
-      return new Response(JSON.stringify({ error: payload.message || "Failed to initialize subscription." }), {
-        status: 400,
-        headers: { ...cors, "Content-Type": "application/json" }
-      });
-    }
-
-    return new Response(JSON.stringify({
-      reference,
-      authorizationUrl: payload.data?.authorization_url,
-      accessCode: payload.data?.access_code
-    }), {
-      status: 200,
-      headers: { ...cors, "Content-Type": "application/json" }
-    });
-  } catch (error) {
-    console.error("subscription-initialize error:", error);
-    return new Response(JSON.stringify({ error: "Unable to initialize subscription." }), {
-      status: 500,
-      headers: { ...cors, "Content-Type": "application/json" }
-    });
+    if (!started.ok || !started.data?.authorization_url) throw new Error(`Paystack did not start the payment: ${started.message}`);
+    return json({ reference, authorizationUrl: started.data.authorization_url });
+  } catch (err) {
+    console.error("subscription-initialize:", err);
+    return json({ error: "The payment page did not open. Nothing was charged. Try again in a minute." }, 500);
   }
 });

@@ -102,6 +102,7 @@ CREATE TABLE public.bank_name_checks (
   account_name TEXT NOT NULL,
   name_compared TEXT NOT NULL,
   matched BOOLEAN NOT NULL,
+  checks_today INTEGER NOT NULL DEFAULT 1,
   checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ALTER TABLE public.bank_name_checks ENABLE ROW LEVEL SECURITY;

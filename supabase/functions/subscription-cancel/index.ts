@@ -1,101 +1,30 @@
-import { createClient } from "npm:@supabase/supabase-js@2";
-
-const cors = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS"
-};
-
-const secret = Deno.env.get("PAYSTACK_SECRET_KEY") || "";
+import { adminClient, cors, getCaller, json, paystack } from "../_shared/http.ts";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-
   try {
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL") || "",
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || ""
-    );
-    const token = (req.headers.get("Authorization") || "").replace("Bearer ", "");
-    const { data: auth } = await supabase.auth.getUser(token);
-    if (!auth.user) {
-      return new Response(JSON.stringify({ error: "Unauthorized: Please sign in." }), {
-        status: 401,
-        headers: { ...cors, "Content-Type": "application/json" }
-      });
+    const db = adminClient();
+    const caller = await getCaller(req, db);
+    if (!caller) return json({ error: "Sign in first." }, 401);
+    const { data: sub } = await db.from("subscriptions")
+      .select("id, status, provider_subscription_code, provider_email_token, current_period_end")
+      .eq("user_id", caller.id).eq("audience", "lister").in("status", ["active", "non-renewing", "attention"])
+      .order("created_at", { ascending: false }).limit(1).maybeSingle();
+    if (!sub) return json({ error: "You are not on a paid plan." }, 404);
+    if (sub.status === "non-renewing") return json({ accessUntil: sub.current_period_end });
+    if (!sub.provider_subscription_code || !sub.provider_email_token) {
+      // Saying "cancelled" while Paystack keeps charging would be worse than saying no.
+      console.error("Subscription has no Paystack codes:", sub.id);
+      return json({ error: "We could not reach Paystack to stop this plan. Contact us and we will stop it for you." }, 409);
     }
-    if (!secret) {
-      return new Response(JSON.stringify({ error: "Recurring payments are not configured." }), {
-        status: 503,
-        headers: { ...cors, "Content-Type": "application/json" }
-      });
-    }
-
-    const { data: user } = await supabase
-      .from("users")
-      .select("role")
-      .eq("id", auth.user.id)
-      .maybeSingle();
-    const audience = user?.role === "landlord" || user?.role === "agent" ? "lister" : "renter";
-
-    const { data: subscription } = await supabase
-      .from("subscriptions")
-      .select("id, provider_subscription_code, provider_email_token, current_period_end")
-      .eq("user_id", auth.user.id)
-      .eq("audience", audience)
-      .in("status", ["active", "non-renewing", "attention"])
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (!subscription?.provider_subscription_code || !subscription.provider_email_token) {
-      return new Response(JSON.stringify({ error: "No active recurring subscription found." }), {
-        status: 404,
-        headers: { ...cors, "Content-Type": "application/json" }
-      });
-    }
-
-    const response = await fetch("https://api.paystack.co/subscription/disable", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${secret}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        code: subscription.provider_subscription_code,
-        token: subscription.provider_email_token
-      })
-    });
-    const payload = await response.json();
-    if (!response.ok || !payload.status) {
-      return new Response(JSON.stringify({ error: payload.message || "Unable to cancel subscription." }), {
-        status: 400,
-        headers: { ...cors, "Content-Type": "application/json" }
-      });
-    }
-
-    await supabase
-      .from("subscriptions")
-      .update({
-        status: "non-renewing",
-        cancel_at_period_end: true,
-        cancelled_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      })
-      .eq("id", subscription.id);
-
-    return new Response(JSON.stringify({
-      success: true,
-      accessUntil: subscription.current_period_end
-    }), {
-      status: 200,
-      headers: { ...cors, "Content-Type": "application/json" }
-    });
-  } catch (error) {
-    console.error("subscription-cancel error:", error);
-    return new Response(JSON.stringify({ error: "Unable to cancel subscription." }), {
-      status: 500,
-      headers: { ...cors, "Content-Type": "application/json" }
-    });
+    const stopped = await paystack("/subscription/disable", { method: "POST", body: { code: sub.provider_subscription_code, token: sub.provider_email_token } });
+    if (!stopped.ok) throw new Error(stopped.message);
+    const now = new Date().toISOString();
+    const { error } = await db.from("subscriptions").update({ status: "non-renewing", cancel_at_period_end: true, cancelled_at: now, updated_at: now }).eq("id", sub.id);
+    if (error) throw error;
+    return json({ accessUntil: sub.current_period_end });
+  } catch (err) {
+    console.error("subscription-cancel:", err);
+    return json({ error: "The plan was not cancelled. Try again in a minute, or contact us." }, 500);
   }
 });

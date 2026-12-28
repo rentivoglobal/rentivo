@@ -1,103 +1,34 @@
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { adminClient, cors, getCaller, json, paystack } from "../_shared/http.ts";
+import { sendWaitingEmails } from "../_shared/notifications.ts";
 
-const cors = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, GET, OPTIONS"
-};
-
-const PAYSTACK_SECRET_KEY = Deno.env.get("PAYSTACK_SECRET_KEY") || "";
-const APP_URL = Deno.env.get("APP_URL") || "https://rentivos.com.ng";
-
+/** Pays back a plan or boost payment. The record only changes once Paystack has accepted the refund. */
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-
   try {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    const db = adminClient();
+    const caller = await getCaller(req, db);
+    if (caller?.role !== "admin") return json({ error: "Only the Rentivo team can do this." }, 401);
+    const { transactionId, reason } = await req.json().catch(() => ({}));
+    if (String(reason || "").trim().length < 5) return json({ error: "Say why, in a sentence." }, 400);
 
-    const authHeader = req.headers.get("Authorization") || "";
-    const { data: userData } = await supabase.auth.getUser(authHeader.replace("Bearer ", ""));
-    const { data: profile } = userData?.user
-      ? await supabase.from("users").select("role").eq("id", userData.user.id).single()
-      : { data: null };
+    const { data: tx } = await db.from("billing_transactions").select("id, user_id, provider_reference, amount_kobo, status").eq("id", transactionId).maybeSingle();
+    if (!tx) return json({ error: "That payment was not found." }, 404);
+    if (tx.status !== "success") return json({ error: "This payment has already been paid back, or never went through." }, 409);
 
-    if (profile?.role !== "admin") {
-      return new Response(JSON.stringify({ error: "Unauthorized" }), { 
-        status: 401, 
-        headers: { ...cors, "Content-Type": "application/json" } 
-      });
-    }
+    const refund = await paystack("/refund", { method: "POST", body: { transaction: tx.provider_reference, merchant_note: String(reason).slice(0, 200) } });
+    if (!refund.ok) return json({ error: `Paystack did not accept the refund: ${refund.message || "no reason given"}` }, 502);
 
-    const { paymentId, reason } = await req.json();
-    const { data: payment } = await supabase.from("payments").select("*").eq("id", paymentId).single();
-    if (!payment) {
-      return new Response(JSON.stringify({ error: "Payment not found" }), { 
-        status: 404, 
-        headers: { ...cors, "Content-Type": "application/json" } 
-      });
-    }
-
-    if (PAYSTACK_SECRET_KEY && payment.paystack_reference) {
-      const refundRes = await fetch("https://api.paystack.co/refund", {
-        method: "POST",
-        headers: { 
-          Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`, 
-          "Content-Type": "application/json" 
-        },
-        body: JSON.stringify({ transaction: payment.paystack_reference })
-      });
-      const refundData = await refundRes.json().catch(() => ({}));
-      console.log("Paystack refund response:", refundData);
-    }
-
-    await supabase.from("payments").update({
-      status: "refunded",
-      refunded_at: new Date().toISOString(),
-      refund_reason: reason || "Admin refund"
-    }).eq("id", paymentId);
-
-    // Send refund confirmation email
-    try {
-      if (payment.availability_request_id) {
-        const { data: requestRow } = await supabase
-          .from("availability_requests")
-          .select("*, listings(title, areas(name))")
-          .eq("id", payment.availability_request_id)
-          .maybeSingle();
-
-        if (requestRow?.renter_email) {
-          const propertyTitle = (requestRow as any)?.listings?.title || "Requested Property";
-          const propertyArea = (requestRow as any)?.listings?.areas?.name || "Ibadan";
-
-          await supabase.functions.invoke("send-email", {
-            body: {
-              template: "refund_processed",
-              recipientEmail: requestRow.renter_email,
-              recipientName: requestRow.renter_name || "Rentivo Member",
-              data: {
-                propertyTitle,
-                propertyArea,
-                originalTransaction: payment.paystack_reference,
-                refundReference: `RF-${Date.now().toString().slice(-6)}`,
-                browseUrl: `${APP_URL}/search`
-              }
-            }
-          });
-        }
-      }
-    } catch (emailErr) {
-      console.error("Failed to dispatch refund email:", emailErr);
-    }
-
-    return new Response(JSON.stringify({ ok: true, status: "refunded" }), { 
-      headers: { ...cors, "Content-Type": "application/json" } 
+    const { error } = await db.from("billing_transactions").update({ status: "refunded" }).eq("id", tx.id);
+    if (error) console.error("Refund went through but was not recorded:", tx.id, error);
+    await db.from("audit_logs").insert({ actor_user_id: caller.id, action: "payment_refunded", entity_type: "billing_transaction", entity_id: tx.id, metadata: { reason } });
+    await db.from("notifications").insert({
+      user_id: tx.user_id, kind: "plan", title: "We have paid you back", link: "/lister/subscription", link_label: "See your payments",
+      body: `₦${(Number(tx.amount_kobo) / 100).toLocaleString("en-NG")} is on its way to the card or account you paid with. Banks can take up to 10 working days to show it.`
     });
-  } catch (err: any) {
-    return new Response(JSON.stringify({ error: err?.message || "Internal error" }), {
-      status: 500,
-      headers: { ...cors, "Content-Type": "application/json" }
-    });
+    await sendWaitingEmails(db).catch(() => {});
+    return json({ status: "refunded" });
+  } catch (err) {
+    console.error("paystack-refund:", err);
+    return json({ error: "We could not tell whether the refund went through. Check Paystack before trying again." }, 500);
   }
 });
