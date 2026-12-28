@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
-import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { 
   ShieldCheck, 
   CheckCircle2, 
@@ -196,6 +196,9 @@ export const VerifyPage: React.FC<VerifyPageProps> = ({
         setIsVerifying(false);
         setError(res.error || 'Invalid or expired verification code. Please check your email or request a new code.');
         triggerShake();
+        // Full boxes would auto-submit a mixed code on the next keystroke.
+        setDigits(['', '', '', '', '', '']);
+        setTimeout(() => inputRefs.current[0]?.focus(), 50);
         return;
       }
 
@@ -319,10 +322,6 @@ export const VerifyPage: React.FC<VerifyPageProps> = ({
   };
 
   const isComplete = digits.join('').length === 6;
-
-  if (searchParams.get('type') === 'signup') {
-    return <Navigate to="/login" replace />;
-  }
 
   return (
     <div style={{

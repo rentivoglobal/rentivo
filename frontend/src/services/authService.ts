@@ -129,7 +129,7 @@ export const authService = {
     role: UserRole;
     agencyName?: string;
     password?: string;
-  }): Promise<{ success: boolean; user?: User; error?: string }> {
+  }): Promise<{ success: boolean; user?: User; error?: string; needsConfirmation?: boolean }> {
     // Whitelist allowed public signup roles (strictly prevent admin role escalation)
     const ALLOWED_SIGNUP_ROLES: UserRole[] = ['tenant', 'landlord', 'agent', 'business_renter'];
     const role: UserRole = ALLOWED_SIGNUP_ROLES.includes(input.role) ? roleFromSignup(input.role) : 'tenant';
@@ -194,10 +194,12 @@ export const authService = {
     }
 
     if (signUpData?.user && !signUpData.session) {
-      return {
-        success: false,
-        error: 'Your account was created. Open the email we just sent you to confirm your address, then sign in.'
-      };
+      // With confirmation on, Supabase hides existing accounts: it returns a user with no
+      // identities and sends no email, so waiting for a code would leave the person stuck.
+      if (signUpData.user.identities?.length === 0) {
+        return { success: false, error: 'An account with this email already exists. Please sign in instead.' };
+      }
+      return { success: true, needsConfirmation: true };
     }
 
     if (signUpData?.session?.user) {
