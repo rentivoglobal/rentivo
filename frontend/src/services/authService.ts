@@ -196,7 +196,7 @@ export const authService = {
     if (signUpData?.user && !signUpData.session) {
       return {
         success: false,
-        error: 'Email confirmation is still enabled for this project. Disable it in Supabase Auth settings, then try again.'
+        error: 'Your account was created. Open the email we just sent you to confirm your address, then sign in.'
       };
     }
 
