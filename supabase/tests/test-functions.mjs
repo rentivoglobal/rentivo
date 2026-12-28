@@ -46,8 +46,8 @@ await test('renter asks, landlord gets one email, link answers without signing i
   assert.equal((await rpc(nobody, 'verify_availability_token', { p_token_hash: hash, p_decision: 'yes' })).status, 'confirmed');
   assert.equal((await rpc(renter, 'get_unlocked_lister_contact', { p_request_id: id })).phone, '08030000002');
 });
-await test('only the team can send a written email; renters cannot pay', async () => {
-  assert.equal((await call(renter, 'send-email', { template: 'availability_confirmed', recipientEmail: 'x@example.com' })).status, 401);
+await test('nobody can send a written email; renters cannot pay', async () => {
+  assert.equal((await call(renter, 'send-email', { template: 'availability_confirmed', recipientEmail: 'x@example.com' })).status, 410);
   assert.equal((await call(renter, 'subscription-initialize', { planCode: 'lister_growth' })).status, 401);
   assert.equal((await call(nobody, 'imagekit-auth')).status, 401);
 });
