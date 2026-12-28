@@ -97,6 +97,8 @@ await test('boost and refund', async () => {
   assert.equal((await call(landlord, 'paystack-refund', { transactionId: data.id, reason: 'I want it' })).status, 401);
   assert.equal((await call(team, 'paystack-refund', { transactionId: data.id, reason: 'Bought by mistake' })).status, 200);
   assert.equal((await call(team, 'paystack-refund', { transactionId: data.id, reason: 'Bought by mistake' })).status, 409);
+  const { data: home } = await landlord.from('listings').select('promoted_until').eq('id', '10000000-0000-4000-8000-000000000001').single();
+  assert.equal(home.promoted_until, null);
 });
 await test('cancel keeps access until the end', async () => {
   await event({ event: 'charge.success', data: { reference: 'renew2', amount: 750000, currency: 'NGN', plan: { plan_code: 'PLN_750000' }, customer: { customer_code: 'CUS_1' } } });
@@ -109,3 +111,16 @@ await test('an unsigned payment message is refused', async () => {
 });
 await test('timed rules run and report', async () => { assert.equal((await call(nobody, 'escalate-requests')).status, 200); });
 console.log('All function checks passed.');
+await test('paying back a plan ends it and stops the next charge', async () => {
+  const b = await call(landlord, 'subscription-initialize', { planCode: 'lister_starter' });
+  assert.equal(b.status, 200, JSON.stringify(b)); await pay(b.reference);
+  await event({ event: 'subscription.create', data: { subscription_code: 'SUB_9', email_token: 'tok9', next_payment_date: new Date(Date.now() + 30 * 864e5).toISOString(), plan: { plan_code: 'PLN_300000' }, customer: { customer_code: 'CUS_1', email: 'landlord@example.com' } } });
+  assert.equal((await rpc(landlord, 'get_current_entitlements')).planCode, 'lister_starter');
+  const { data } = await team.from('billing_transactions').select('id').eq('provider_reference', b.reference).single();
+  const r = await call(team, 'paystack-refund', { transactionId: data.id, reason: 'Charged twice' });
+  assert.equal(r.ended, 'plan', JSON.stringify(r));
+  const e = await rpc(landlord, 'get_current_entitlements');
+  assert.equal(e.planCode, 'lister_free', JSON.stringify(e)); assert.ok(e.liveListings <= 3);
+  const calls = await (await fetch(`${URL_}/_paystack/calls`)).json();
+  assert.ok(r.note || calls.some((c) => c.path === '/subscription/disable' && c.body.code === 'SUB_9'), JSON.stringify(r));
+});

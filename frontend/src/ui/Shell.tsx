@@ -89,7 +89,7 @@ export const Shell: React.FC<{ children: React.ReactNode; tint?: boolean; bare?:
     <div className="k">
       <a className="k-skip" href="#k-main">Skip to the page</a>
       {bare ? <header className="k-top"><div className="k-top-in"><Link to="/" className="k-logo" aria-label="Rentivo home"><img src="/RENTIVO-lockup.svg" alt="Rentivo" /></Link></div></header> : <Header />}
-      {!online && <div className="k-off k-a" role="status"><WifiOff size={20} aria-hidden="true" />You are offline. What you see may be out of date.</div>}
+      {!online && !bare && <div className="k-off k-a" role="status"><WifiOff size={20} aria-hidden="true" />You are offline. What you see may be out of date.</div>}
       <main id="k-main" tabIndex={-1} className={`k-main${tint ? ' tint' : ''}`}>{children}</main>
       <footer className="k-foot"><div><span>Rentivo, Ibadan</span><Link to="/how-it-works">How it works</Link><Link to="/pricing">What it costs</Link><Link to="/help">Help</Link><Link to="/terms">Terms</Link><Link to="/privacy">Privacy</Link></div></footer>
     </div>

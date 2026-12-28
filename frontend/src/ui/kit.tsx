@@ -12,7 +12,8 @@ const vars = (v: Record<string, string>) => v as React.CSSProperties;
 export const Page: React.FC<Kids & { narrow?: boolean; wide?: boolean }> = ({ children, narrow, wide }) => <div className={cx('k-page', narrow && 'narrow', wide && 'wide')}>{children}</div>;
 export const Stack: React.FC<Kids & { g?: number }> = ({ children, g = 14 }) => <div className="k-stack" style={vars({ '--g': `${g}px` })}>{children}</div>;
 export const Row: React.FC<Kids & { g?: number }> = ({ children, g = 10 }) => <div className="k-row" style={vars({ '--g': `${g}px` })}>{children}</div>;
-export const Grid: React.FC<Kids & { min?: number }> = ({ children, min = 280 }) => <div className="k-grid" style={vars({ '--m': `${min}px` })}>{children}</div>;
+/** `keep` leaves gaps on a short last row instead of stretching a few cards across the page. */
+export const Grid: React.FC<Kids & { min?: number; keep?: boolean }> = ({ children, min = 280, keep }) => <div className={`k-grid${keep ? ' keep' : ''}`} style={vars({ '--m': `${min}px` })}>{children}</div>;
 export const Two: React.FC<Kids> = ({ children }) => <div className="k-two">{children}</div>;
 export const Box: React.FC<Kids & { tone?: 'l' | 'n' }> = ({ children, tone }) => <section className={cx('k-box', tone)}>{children}</section>;
 export const Mut: React.FC<Kids & { size?: 14 | 15 | 16 }> = ({ children, size = 15 }) => <p className={cx('k-mut', size === 14 && 'k-sm', size === 15 && 'k-md')}>{children}</p>;

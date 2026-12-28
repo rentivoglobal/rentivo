@@ -49,10 +49,10 @@ export const HelpPage: React.FC = () => (
 
 export const NotFoundPage: React.FC = () => <StateView tone="l" icon={Search} title="We cannot find that page" text="The link may be old, or typed wrong." actions={<><Btn kind="p" to="/search">Find a home</Btn><Btn to="/help">Get help</Btn></>} />;
 
-export const NoAccessPage: React.FC<{ onSwitch: () => void }> = ({ onSwitch }) => {
+export const NoAccessPage: React.FC<{ onSwitch: () => void; landlord?: boolean }> = ({ onSwitch, landlord }) => {
   const { user } = useAuth();
   const navigate = useNavigate();
-  return <StateView tone="n" icon={ShieldCheck} title="This page is for the Rentivo team" text={`You are signed in as ${user?.email}. If you work with us, sign in with your team email.`} actions={<><Btn kind="p" onClick={() => navigate(destinationFor(user), { replace: true })}>Go to my page</Btn><Btn onClick={onSwitch}>Use another account</Btn></>} />;
+  return <StateView tone="n" icon={ShieldCheck} title={landlord ? 'This page is for landlords and agents' : 'This page is for the Rentivo team'} text={`You are signed in as ${user?.email}. ${landlord ? 'Use your landlord account to open it.' : 'If you work with us, sign in with your team email.'}`} actions={<><Btn kind="p" onClick={() => navigate(destinationFor(user), { replace: true })}>Go to my page</Btn><Btn onClick={onSwitch}>Use another account</Btn></>} />;
 };
 
 /** Catches a crash in any page, so nobody is left with a blank screen. */

@@ -79,6 +79,8 @@ const Framed: React.FC<{ who?: 'person' | 'landlord' | 'team' }> = ({ who }) => 
   return <Shell>{who ? <ProtectedRoute listerOnly={who === 'landlord'} adminOnly={who === 'team'}>{body}</ProtectedRoute> : body}</Shell>;
 };
 const Plain: React.FC = () => { const { pathname } = useLocation(); return <PageCrash at={pathname}><Suspense fallback={<Loading />}><Outlet /></Suspense></PageCrash>; };
+/** One job, no menu: the inspector's checklist, the team invite and the first questions. */
+const Simple: React.FC = () => <Shell bare><Plain /></Shell>;
 
 /** Old addresses still work: they carry their id and filters to the new page. */
 const Moved: React.FC<{ to: string }> = ({ to }) => {
@@ -117,8 +119,6 @@ const ListProperty: React.FC = () => {
   return isLister ? <Navigate to="/lister/listings/new" replace /> : user ? <ProtectedRoute listerOnly><span /></ProtectedRoute> : <Navigate to="/signup?role=lister&next=%2Flister" replace />;
 };
 
-const InviteAccept: React.FC = () => <AdminInviteAcceptPage showToast={() => undefined} />;
-
 export const App: React.FC = () => {
   const { pathname } = useLocation();
   useEffect(() => {
@@ -133,6 +133,13 @@ export const App: React.FC = () => {
       <Routes>
         <Route path="/" element={<Landing />} />
 
+        <Route element={<Simple />}>
+          <Route path="/inspect/:token" element={<FieldInspectionPage />} />
+          <Route path="/verify-property/:token" element={<FieldInspectionPage />} />
+          <Route path="/onboarding/renter" element={<RenterOnboardingPage />} />
+          <Route path="/admin/invite" element={<AdminInviteAcceptPage />} />
+          <Route path="/admin/invite/accept" element={<AdminInviteAcceptPage />} />
+        </Route>
         <Route element={<Plain />}>
           <Route path="/login" element={<AuthPage key="signin" mode="signin" />} />
           <Route path="/signup" element={<AuthPage key="signup" mode="signup" />} />
@@ -141,12 +148,7 @@ export const App: React.FC = () => {
           <Route path="/forgot-password" element={<AuthPage key="forgot" mode="forgot" />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route path="/auth/callback" element={<AuthCallbackPage />} />
-          <Route path="/inspect/:token" element={<FieldInspectionPage />} />
-          <Route path="/verify-property/:token" element={<FieldInspectionPage />} />
-          <Route path="/onboarding/renter" element={<RenterOnboardingPage />} />
           <Route path="/onboarding" element={<Navigate to="/onboarding/renter" replace />} />
-          <Route path="/admin/invite" element={<InviteAccept />} />
-          <Route path="/admin/invite/accept" element={<InviteAccept />} />
         </Route>
 
         <Route element={<Framed />}>

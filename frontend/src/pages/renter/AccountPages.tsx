@@ -8,7 +8,7 @@ import { notificationsService } from '../../services/notificationsService';
 import { Avatar, Badge, Box, Btn, Field, Grid, Head, Item, Loaded, Note, Page, Row, Stack, StateView, Tick, ago, useAction, useLoad } from '../../ui/kit';
 
 export const AccountPage: React.FC = () => {
-  const { user, isLister, refresh, signOut } = useAuth();
+  const { user, isLister, isAdmin, refresh, signOut } = useAuth();
   const navigate = useNavigate();
   const [name, setName] = useState(user?.name || '');
   const [phone, setPhone] = useState(user?.phone || '');
@@ -17,7 +17,7 @@ export const AccountPage: React.FC = () => {
   const app = useLoad(async () => (isLister && user ? applicationsService.mine(user.id) : null), [user?.id, isLister]);
   if (!user) return null;
   const nameBad = name.trim().length < 2 ? 'Add your name.' : '';
-  const phoneBad = phone.replace(/\D/g, '').length < 10 ? 'Enter a full phone number.' : '';
+  const phoneBad = phone !== (user.phone || '') && phone.replace(/\D/g, '').length < 10 ? 'Enter a full phone number.' : '';
   const save = () => { if (!nameBad && !phoneBad) void run('save', async () => { setDone(''); await authService.updateProfile(name.trim(), phone.trim()); await refresh(); setDone('Saved'); }, 'Your changes were not saved.'); };
   return (
     <Page><Stack g={24}>
@@ -26,7 +26,7 @@ export const AccountPage: React.FC = () => {
       <Grid min={320}>
         <Box><Row g={14}><Avatar name={user.name} /><h2>{user.name}</h2>{app.data?.status === 'approved' && <Badge tone="g">Approved</Badge>}</Row>
           <Field label={isLister ? 'Name renters see' : 'Your name'} value={name} onChange={setName} error={nameBad} autoComplete="name" />
-          <Field label={isLister ? 'Phone renters see after you say yes' : 'Phone landlords see when you ask'} type="tel" value={phone} onChange={setPhone} error={phoneBad} autoComplete="tel" />
+          <Field label={isLister ? 'Phone renters see after you say yes' : isAdmin ? 'Phone' : 'Phone landlords see when you ask'} type="tel" value={phone} onChange={setPhone} error={phoneBad} autoComplete="tel" />
           <Btn kind="p" busy={busy === 'save'} disabled={name === user.name && phone === user.phone} onClick={save}>Save changes</Btn></Box>
         <Box><div>
           <Item title="Email" sub={user.email} />

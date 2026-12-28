@@ -83,6 +83,7 @@ const OneHome: React.FC<{ home: Listing }> = ({ home }) => {
             <Row g={8}>{live && home.confirmedAt && <Badge tone="g" icon={Check}>{confirmedText(home.confirmedAt)}</Badge>}{home.verificationStatus === 'verified' && <Badge tone="l" icon={ShieldCheck}>Inspected by Rentivo{home.verifiedAt ? `, ${day(home.verifiedAt)}` : ''}</Badge>}{home.featured && <Badge tone="n">Featured</Badge>}</Row>
             <h1>{home.title}</h1>
             <Mut size={16}>{home.area}, Ibadan. The landlord shares the exact address once they say yes.</Mut>
+            <div className="k-early"><p><b>{naira(home.price)}</b> <span className="k-mut">{period(home.pricePeriod)}</span></p>{mine ? null : asked ? <Btn kind="p" full to={`/account/enquiries/${asked.id}`}>See your enquiry</Btn> : !isAdmin && <Btn kind="p" full icon={MessageSquare} to={`/ask/${home.id}`}>Ask if it is available</Btn>}</div>
           </Stack>
           <Stack><h2>The home</h2><dl className="k-specs">{spec.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>{home.amenities.length > 0 && <div className="k-chips">{home.amenities.map((a) => <Badge key={a} tone="n">{a}</Badge>)}</div>}</Stack>
           {home.description && <Stack g={8}><h2>What the landlord says</h2><p style={{ whiteSpace: 'pre-line' }}>{home.description}</p></Stack>}
@@ -90,7 +91,7 @@ const OneHome: React.FC<{ home: Listing }> = ({ home }) => {
             <Facts rows={[[`Rent, ${home.pricePeriod === 'per_month' ? 'one month' : 'one year'}`, naira(home.price)], ['Caution deposit, returned when you leave', cost(home.deposit)], ['Agreement', cost(home.agreement)], ['Service charge', cost(home.serviceCharge)], [known ? 'Total' : 'Total of what we know', <b style={{ fontSize: 18, color: '#000052' }}>{naira(total)}</b>]]} /></Stack>
         </Stack>
         <Box>
-          <p><b style={{ fontSize: 26, color: '#000052' }}>{naira(home.price)}</b> <span className="k-mut">{period(home.pricePeriod)}</span></p>
+          <p className="k-late"><b style={{ fontSize: 26, color: '#000052' }}>{naira(home.price)}</b> <span className="k-mut">{period(home.pricePeriod)}</span></p>
           {mine ? <Btn kind="p" full icon={Pencil} to={`/lister/listings/${home.id}`}>This is your listing</Btn>
             : asked ? <><Btn kind="p" full to={`/account/enquiries/${asked.id}`}>{isYes(asked.status) ? 'See the landlord’s number' : 'See your enquiry'}</Btn><Mut size={14}>You asked on {day(asked.askedAt)}.</Mut></>
             : !isAdmin && <Btn kind="p" full icon={MessageSquare} to={`/ask/${home.id}`}>Ask if it is available</Btn>}

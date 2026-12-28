@@ -1,9 +1,9 @@
 import { requireSupabase } from '../lib/supabase';
 import { APP_URL } from '../lib/config';
 import { sendWaitingEmails } from './notificationsService';
-import type { FieldInspectionDossier } from '../types/inspection';
+import type { Report } from '../lib/inspection';
 
-export interface VisitLink { id: string; token: string; status: 'active' | 'submitted' | 'expired' | 'revoked'; expires_at: string; submitted_at: string | null; created_at: string; inspector_name: string | null; inspector_phone: string | null; gps_accuracy_meters: number | null; dossier_json: FieldInspectionDossier | null }
+export interface VisitLink { id: string; token: string; status: 'active' | 'submitted' | 'expired' | 'revoked'; expires_at: string; submitted_at: string | null; created_at: string; inspector_name: string | null; inspector_phone: string | null; gps_accuracy_meters: number | null; dossier_json: Report | null }
 export interface Visit {
   id: string; listing_id: string; status: 'pending' | 'verified' | 'rejected' | 'unverified'; scheduled_date: string | null; preferred_time: string | null; on_site_contact_name: string | null; on_site_contact_phone: string | null;
   decision_notes: string | null; decided_at: string | null; created_at: string;

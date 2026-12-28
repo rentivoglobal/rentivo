@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { Check, CircleAlert, CircleCheck, Clock, Copy, House, Phone } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Listing } from '../../types';
-import type { FieldInspectionDossier } from '../../types/inspection';
+import { ACCESS, readAnswers, readPhotos, verdictText } from '../../lib/inspection';
 import { requireSupabase } from '../../lib/supabase';
 import { adminService } from '../../services/adminService';
 import { applicationsService } from '../../services/applicationsService';
@@ -146,15 +146,6 @@ export const TeamVisitsPage: React.FC = () => {
   }}</Loaded>;
 };
 
-/* The inspector's answers use fixed codes. These are the ones that need someone to look twice. */
-const WORRY = /blocked|flood_risk|high_water|none|brown|sediment|foul|exposed|leak|mold|cracked|needs|structural|faulty|eroded|shared_meter|estimated|unstable|weak/;
-const SAFE = /^(no_flood_risk|clean_no_leaks)$/;
-const words = (v: unknown) => (v === true ? 'Yes' : v === false ? 'No' : String(v ?? '').replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()));
-const checks = (d: FieldInspectionDossier): Array<[string, unknown]> => [
-  ['Home is empty', d.mandateAndVacancy?.isPhysicallyVacant], ['Person there may let it', d.mandateAndVacancy?.authorityConfirmed], ['Road', d.neighborhoodAndEnvironment?.roadCondition], ['Flooding', d.neighborhoodAndEnvironment?.drainageAndFloodRisk],
-  ['Water', d.utilities?.waterSource], ['What the tap gave', d.utilities?.waterQuality], ['Meter', d.utilities?.prepaidMeterType], ['Wiring', d.utilities?.wiringSafety], ['Roof and ceiling', d.interiorAndStructure?.roofAndCeiling], ['Walls', d.interiorAndStructure?.wallsCondition],
-  ['Locks', d.interiorAndStructure?.doorsAndLocks], ['Kitchen plumbing', d.interiorAndStructure?.kitchenSinkAndPlumbing], ['Bathroom', d.interiorAndStructure?.bathroomSanitary]
-];
 export const TeamVisitPage: React.FC = () => {
   const { id = '' } = useParams();
   const navigate = useNavigate();
@@ -164,15 +155,16 @@ export const TeamVisitPage: React.FC = () => {
   return <Loaded of={one}>{(v) => {
     const link = v && currentLink(v), d = link?.dossier_json;
     if (!v || !link || !d) return <StateView tone="n" icon={Clock} title="There is no report to read yet" actions={<Btn kind="p" to="/admin/visits">Inspections</Btn>} />;
-    const photos = Object.entries(d.photoEvidence || {}).filter(([, u]) => typeof u === 'string' && u) as Array<[string, string]>;
+    const photos = readPhotos(d), noEntry = d.access === 'nobody' || d.access === 'occupied';
     return (
       <Page><Stack g={16}><Head title={`${v.listing?.title}, ${v.listing?.areas?.name || ''}`} sub={`Visited ${ago(link.submitted_at).toLowerCase()} by ${link.inspector_name || d.inspector?.name}.`} back={{ to: '/admin/visits', label: 'Inspections' }} />
         {error && <Note tone="r" title="That did not work">{error}</Note>}
         <Two><Stack g={16}>
-          <Box><div><Item title="Address" sub={v.listing?.private?.address_full} right={link.gps_accuracy_meters ? <Badge tone="g">Location recorded</Badge> : <Badge tone="a">No location</Badge>} />{checks(d).filter(([, x]) => x !== undefined && x !== '').map(([k, x]) => { const bad = x === false || (typeof x === 'string' && WORRY.test(x) && !SAFE.test(x)); return <Item key={k} title={k} sub={words(x)} right={<Badge tone={bad ? 'a' : 'g'} icon={bad ? CircleAlert : Check}>{bad ? 'Look' : 'Good'}</Badge>} />; })}</div></Box>
-          {photos.length > 0 && <Grid min={180}>{photos.map(([k, u]) => <a key={k} href={u} target="_blank" rel="noreferrer"><Photo src={u} alt={words(k.replace(/Url$/, ''))} style={{ width: '100%', aspectRatio: '4 / 3' }} /></a>)}</Grid>}
-        </Stack><Box><h2>Decide</h2><p>The inspector says: {words(d.verdict?.recommendation).toLowerCase()}.</p>{d.verdict?.notes && <p>“{d.verdict.notes}”</p>}
-          {v.status === 'pending' ? <><Btn kind="p" full busy={busy === 'yes'} onClick={() => void run('yes', async () => { await visitsService.giveBadge(v, d.verdict?.notes || ''); navigate('/admin/visits'); })}>Give the badge</Btn>
+          <Box><div><Item title="Address" sub={v.listing?.private?.address_full} right={link.gps_accuracy_meters ? <Badge tone="g">Location recorded</Badge> : <Badge tone="a">No location</Badge>} />{noEntry && <Item title="Could they get in?" sub={ACCESS.find((x) => x.value === d.access)?.label} right={<Badge tone="a" icon={CircleAlert}>Look</Badge>} />}{readAnswers(d).map((x) => <Item key={x.title} title={x.title} sub={x.text} right={<Badge tone={x.look ? 'a' : 'g'} icon={x.look ? CircleAlert : Check}>{x.look ? 'Look' : 'Good'}</Badge>} />)}</div></Box>
+          {photos.length > 0 && <Grid min={180}>{photos.map((p) => <figure key={p.label} style={{ margin: 0 }}><Photo src={p.src} alt={p.label} style={{ width: '100%', aspectRatio: '4 / 3' }} /><figcaption className="k-mut k-sm">{p.label}</figcaption></figure>)}</Grid>}
+        </Stack><Box><h2>Decide</h2><p>{noEntry ? 'The inspector did not get in.' : `The inspector says: ${verdictText(d.verdict?.recommendation).toLowerCase()}.`}</p>{d.verdict?.notes && <p>“{d.verdict.notes}”</p>}
+          {v.status === 'pending' ? <>{!noEntry && <Btn kind="p" full busy={busy === 'yes'} onClick={() => void run('yes', async () => { await visitsService.giveBadge(v, d.verdict?.notes || ''); navigate('/admin/visits'); })}>Give the badge</Btn>}
+            <Btn kind={noEntry ? 'p' : undefined} full busy={busy === 'again'} onClick={() => void run('again', async () => { await visitsService.makeLink(v); navigate('/admin/visits'); })}>Send someone again</Btn>
             <Area label="Or say what must be fixed first" rows={3} value={note} onChange={setNote} hint="The landlord gets this by email." /><Btn busy={busy === 'no'} disabled={note.trim().length < 5} onClick={() => void run('no', async () => { await visitsService.refuse(v, note.trim()); navigate('/admin/visits'); })}>Do not give it yet</Btn></> : <Badge tone="n">{v.status === 'verified' ? 'Badge given' : 'No badge'}</Badge>}</Box></Two>
       </Stack></Page>
     );
@@ -199,20 +191,21 @@ export const TeamRefundPage: React.FC = () => {
   const { id = '' } = useParams();
   const [why, setWhy] = useState('');
   const [show, setShow] = useState(false);
+  const [note, setNote] = useState('');
   const [done, setDone] = useState(false);
   const { busy, error, run } = useAction();
   const one = useLoad(async () => (await billingService.all()).find((p) => p.id === id) || null, [id]);
   return <Loaded of={one}>{(p) => {
     if (!p) return <StateView tone="n" icon={CircleAlert} title="We cannot find that payment" actions={<Btn kind="p" to="/admin/payments">Payments</Btn>} />;
     const amount = naira(p.amount_kobo / 100), who = p.user?.full_name || 'this person';
-    if (done || p.status === 'refunded') return <StateView tone="g" icon={CircleCheck} title={`${amount} is on its way back to ${who}`} text="Paystack usually returns it within a few working days." actions={<Btn kind="p" to="/admin/payments">Payments</Btn>} />;
+    if (done || p.status === 'refunded') return <StateView tone="g" icon={CircleCheck} title={`${amount} is on its way back to ${who}`} text="Paystack usually returns it within a few working days." actions={<Btn kind="p" to="/admin/payments">Payments</Btn>}>{note && <Note tone="a" title="One thing to do by hand">{note}</Note>}</StateView>;
     return (
       <Page narrow><Stack g={20}><Head title={`Refund ${who}?`} back={{ to: '/admin/payments', label: 'Payments' }} />
         {error && <Note tone="r" title="The refund did not go through">{error}</Note>}
         <Box><Facts rows={[['Payment', <span className="k-ref">{p.provider_reference}</span>], ['For', `${paidFor(p)}, ${day(p.paid_at || p.created_at)}`], ['Paid', amount]]} /></Box>
         <p>All of it goes back, and what it paid for ends today.</p>
         <Area label="Why?" rows={2} value={why} onChange={setWhy} hint="It goes in the record." error={show && why.trim().length < 5 ? 'Write a reason.' : ''} />
-        <Row><Btn kind="p" busy={busy === 'go'} onClick={() => { setShow(true); if (why.trim().length >= 5) void run('go', async () => { await billingService.refund(p.id, why.trim()); setDone(true); }); }}>Refund {amount}</Btn><Btn to="/admin/payments">Go back</Btn></Row>
+        <Row><Btn kind="p" busy={busy === 'go'} onClick={() => { setShow(true); if (why.trim().length >= 5) void run('go', async () => { setNote(await billingService.refund(p.id, why.trim())); setDone(true); }); }}>Refund {amount}</Btn><Btn to="/admin/payments">Go back</Btn></Row>
       </Stack></Page>
     );
   }}</Loaded>;

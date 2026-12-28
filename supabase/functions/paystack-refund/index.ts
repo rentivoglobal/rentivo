@@ -18,15 +18,21 @@ Deno.serve(async (req) => {
     const refund = await paystack("/refund", { method: "POST", body: { transaction: tx.provider_reference, merchant_note: String(reason).slice(0, 200) } });
     if (!refund.ok) return json({ error: `Paystack did not accept the refund: ${refund.message || "no reason given"}` }, 502);
 
-    const { error } = await db.from("billing_transactions").update({ status: "refunded" }).eq("id", tx.id);
+    const { data: end, error } = await db.rpc("settle_refund", { p_transaction_id: tx.id });
     if (error) console.error("Refund went through but was not recorded:", tx.id, error);
+    // The money is already on its way back, so a problem from here on is a note for the team, not a failure.
+    let note = error ? "The money is on its way back, but we could not end what it paid for. Check their plan." : "";
+    if (end?.ended === "plan" && end.renews) {
+      const stopped = end.code && end.token ? await paystack("/subscription/disable", { method: "POST", body: { code: end.code, token: end.token } }) : { ok: false };
+      if (!stopped.ok) note = "Paystack may still charge them next month. Turn off their subscription in the Paystack dashboard.";
+    }
     await db.from("audit_logs").insert({ actor_user_id: caller.id, action: "payment_refunded", entity_type: "billing_transaction", entity_id: tx.id, metadata: { reason } });
     await db.from("notifications").insert({
       user_id: tx.user_id, kind: "plan", title: "We have paid you back", link: "/lister/subscription", link_label: "See your payments",
       body: `₦${(Number(tx.amount_kobo) / 100).toLocaleString("en-NG")} is on its way to the card or account you paid with. Banks can take up to 10 working days to show it.`
     });
     await sendWaitingEmails(db).catch(() => {});
-    return json({ status: "refunded" });
+    return json({ status: "refunded", ended: end?.ended || "nothing", note });
   } catch (err) {
     console.error("paystack-refund:", err);
     return json({ error: "We could not tell whether the refund went through. Check Paystack before trying again." }, 500);

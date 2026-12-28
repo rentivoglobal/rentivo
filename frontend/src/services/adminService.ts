@@ -89,7 +89,7 @@ export const adminService = {
   async verifyInvitationToken(token: string): Promise<{ valid: boolean; error?: string; invitation?: { email: string; fullName: string; role: AdminRoleTier; invitedByName?: string; notes?: string; expiresAt: string } }> {
     if (!token) return { valid: false, error: 'This link is not complete. Open it again from the email.' };
     const { data, error } = await requireSupabase().rpc('get_admin_invitation_by_token', { p_token: token });
-    if (error) return { valid: false, error: 'We could not check this invitation. Check your internet and open the link again.' };
+    if (error) throw error;
     if (!data?.success) return { valid: false, error: data?.error || 'This invitation is not valid.' };
     return { valid: true, invitation: { email: data.email, fullName: data.full_name, role: data.role, invitedByName: data.invited_by_name, notes: data.notes, expiresAt: data.expires_at } };
   },
@@ -101,7 +101,7 @@ export const adminService = {
     password?: string;
     phone?: string;
     fullName?: string;
-  }): Promise<{ success: boolean; error?: string }> {
+  }): Promise<{ success: boolean; error?: string; needsCode?: boolean }> {
     const verification = await this.verifyInvitationToken(token);
     if (!verification.valid || !verification.invitation) {
       return { success: false, error: verification.error || 'Invalid invitation.' };
@@ -174,12 +174,9 @@ export const adminService = {
 
       userId = signUpData.user?.id;
       if (!userId) return { success: false, error: 'Your account could not be created.' };
-      if (!signUpData.session) {
-        return {
-          success: false,
-          error: 'Confirm your email, then sign in with this address and accept the invitation again.'
-        };
-      }
+      // Supabase hides existing accounts: a user with no identities means the email is already registered.
+      if (signUpData.user?.identities?.length === 0) return { success: false, error: 'You already have a Rentivo account. Use its password here.' };
+      if (!signUpData.session) return { success: false, needsCode: true };
 
       const { data, error } = await supabase.rpc('accept_admin_invitation', { p_token: token, p_user_id: userId });
       if (error) return { success: false, error: error.message };

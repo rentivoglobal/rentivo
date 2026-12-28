@@ -34,5 +34,5 @@ export const SimilarHomes: React.FC<{ to: { id: string; area?: string; price?: n
     l, far: (l.area === to.area ? 0 : 1) + (to.price ? Math.abs(l.price - to.price) / to.price : 0) + (to.bedrooms ? Math.abs((l.bedrooms || 0) - to.bedrooms) * 0.4 : 0)
   })).filter((x) => x.far < 2.2).sort((a, b) => a.far - b.far).slice(0, 3);
   if (!near.length) return null;
-  return <Stack><h2>{title}</h2><Grid min={200}>{near.map(({ l }) => <HomeCard key={l.id} home={l} />)}</Grid></Stack>;
+  return <Stack><h2>{title}</h2><Grid min={240} keep>{near.map(({ l }) => <HomeCard key={l.id} home={l} />)}</Grid></Stack>;
 };

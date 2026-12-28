@@ -190,3 +190,93 @@ CREATE OR REPLACE FUNCTION public.lister(l public.listings) RETURNS JSONB LANGUA
   FROM public.users u WHERE u.id = l.owner_user_id;
 $$;
 GRANT EXECUTE ON FUNCTION public.lister(public.listings) TO anon, authenticated;
+
+-- The inspector's link. It now carries the address and the visit time, because the inspector has to find the home.
+CREATE OR REPLACE FUNCTION public.get_inspection_by_token(p_token TEXT) RETURNS JSONB LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_link public.property_inspection_tokens; v_home JSONB;
+BEGIN
+  SELECT * INTO v_link FROM public.property_inspection_tokens WHERE token = p_token;
+  IF NOT FOUND THEN RETURN jsonb_build_object('success', false, 'error', 'This inspection link is not right. Open it again from the message.'); END IF;
+  IF v_link.status = 'submitted' THEN
+    RETURN jsonb_build_object('success', true, 'status', 'submitted', 'submitted_at', v_link.submitted_at, 'inspector_name', v_link.inspector_name);
+  END IF;
+  IF v_link.expires_at < now() OR v_link.status <> 'active' THEN
+    RETURN jsonb_build_object('success', false, 'error', 'This inspection link has stopped working. Ask the Rentivo team for a new one.');
+  END IF;
+  SELECT jsonb_build_object('id', l.id, 'title', l.title, 'area', COALESCE(a.name, 'Ibadan'), 'address', COALESCE(p.address_full, l.address_summary),
+    'photos', (SELECT COALESCE(jsonb_agg(x.url ORDER BY x.sort_order), '[]'::jsonb) FROM (SELECT url, sort_order FROM public.listing_photos WHERE listing_id = l.id ORDER BY sort_order LIMIT 6) x),
+    'water', l.water, 'light', l.light, 'has_flooded', l.has_flooded, 'day', v.scheduled_date, 'time', v.preferred_time,
+    'contact_name', COALESCE(v.on_site_contact_name, u.full_name), 'contact_phone', COALESCE(v.on_site_contact_phone, u.phone))
+  INTO v_home FROM public.listings l
+    LEFT JOIN public.areas a ON a.id = l.area_id LEFT JOIN public.listing_private_details p ON p.listing_id = l.id
+    LEFT JOIN public.users u ON u.id = l.owner_user_id LEFT JOIN public.verification_requests v ON v.id = v_link.verification_request_id
+  WHERE l.id = v_link.listing_id;
+  RETURN jsonb_build_object('success', true, 'status', 'active', 'expires_at', v_link.expires_at, 'home', v_home);
+END $$;
+
+-- The old version set the visit to "progress", a status that does not exist, so every report for a booked visit was refused.
+CREATE OR REPLACE FUNCTION public.submit_property_inspection(p_token TEXT, p_inspector_name TEXT, p_inspector_phone TEXT, p_gps_lat DOUBLE PRECISION, p_gps_lng DOUBLE PRECISION, p_gps_accuracy DOUBLE PRECISION, p_dossier JSONB)
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_link public.property_inspection_tokens;
+BEGIN
+  SELECT * INTO v_link FROM public.property_inspection_tokens WHERE token = p_token FOR UPDATE;
+  IF NOT FOUND THEN RETURN jsonb_build_object('success', false, 'error', 'This inspection link is not right. Open it again from the message.'); END IF;
+  -- Sending twice, for example after a dropped connection, is a success: the first report is the one that is kept.
+  IF v_link.status = 'submitted' THEN RETURN jsonb_build_object('success', true, 'submitted_at', v_link.submitted_at); END IF;
+  IF v_link.status <> 'active' OR v_link.expires_at < now() THEN
+    RETURN jsonb_build_object('success', false, 'error', 'This inspection link has stopped working. Ask the Rentivo team for a new one.');
+  END IF;
+  IF length(trim(COALESCE(p_inspector_name, ''))) < 2 OR jsonb_typeof(p_dossier) IS DISTINCT FROM 'object' THEN
+    RETURN jsonb_build_object('success', false, 'error', 'The report is not complete.');
+  END IF;
+  -- Anyone holding the link can send this, so it has a size limit.
+  IF octet_length(p_dossier::TEXT) > 6000000 THEN RETURN jsonb_build_object('success', false, 'error', 'The photos are too large. Remove one and try again.'); END IF;
+  UPDATE public.property_inspection_tokens SET status = 'submitted', inspector_name = left(trim(p_inspector_name), 120), inspector_phone = left(trim(COALESCE(p_inspector_phone, '')), 30),
+    gps_latitude = p_gps_lat, gps_longitude = p_gps_lng, gps_accuracy_meters = p_gps_accuracy, gps_captured_at = CASE WHEN p_gps_lat IS NULL THEN NULL ELSE now() END,
+    dossier_json = p_dossier, submitted_at = now(), updated_at = now() WHERE id = v_link.id;
+  PERFORM private.notify_team('team_visit', 'An inspection report is ready', trim(p_inspector_name) || ' has finished their visit. Read it and decide.', '/admin/visits/' || v_link.verification_request_id)
+    WHERE v_link.verification_request_id IS NOT NULL;
+  RETURN jsonb_build_object('success', true, 'submitted_at', now());
+END $$;
+GRANT EXECUTE ON FUNCTION public.get_inspection_by_token(TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.submit_property_inspection(TEXT, TEXT, TEXT, DOUBLE PRECISION, DOUBLE PRECISION, DOUBLE PRECISION, JSONB) TO anon, authenticated;
+
+-- Paying back ends what was paid for: the boost stops, or the plan ends and extra listings pause.
+-- Returns the Paystack plan to switch off, so nobody is charged again after a refund.
+CREATE FUNCTION public.settle_refund(p_transaction_id UUID) RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, private, pg_temp AS $$
+DECLARE v_tx public.billing_transactions; v_promo public.listing_promotions; v_sub public.subscriptions;
+BEGIN
+  UPDATE public.billing_transactions SET status = 'refunded' WHERE id = p_transaction_id AND status = 'success' RETURNING * INTO v_tx;
+  IF NOT FOUND THEN RETURN '{"ended": "nothing"}'::jsonb; END IF;
+  UPDATE public.listing_promotions SET ends_at = GREATEST(starts_at, LEAST(ends_at, now())) WHERE reference = v_tx.provider_reference RETURNING * INTO v_promo;
+  IF FOUND THEN
+    -- Another boost or featured spot on the same home still counts.
+    UPDATE public.listings SET promoted_until = (SELECT MAX(ends_at) FROM public.listing_promotions WHERE listing_id = v_promo.listing_id AND ends_at > now()) WHERE id = v_promo.listing_id;
+    RETURN '{"ended": "boost"}'::jsonb;
+  END IF;
+  v_sub := private.current_subscription(v_tx.user_id);
+  -- An older month paid back does not end the month they are in.
+  IF v_sub.id IS NULL OR v_sub.id IS DISTINCT FROM COALESCE(v_tx.subscription_id, v_sub.id) OR EXISTS (
+    SELECT 1 FROM public.billing_transactions t WHERE t.user_id = v_tx.user_id AND t.status = 'success' AND t.created_at > v_tx.created_at
+      AND NOT EXISTS (SELECT 1 FROM public.listing_promotions p WHERE p.reference = t.provider_reference)) THEN RETURN '{"ended": "nothing"}'::jsonb; END IF;
+  UPDATE public.subscriptions SET status = 'expired', cancelled_at = COALESCE(cancelled_at, now()), current_period_end = LEAST(current_period_end, now()), grace_until = NULL, updated_at = now() WHERE id = v_sub.id;
+  PERFORM private.pause_over_limit(v_tx.user_id);
+  RETURN jsonb_build_object('ended', 'plan', 'code', v_sub.provider_subscription_code, 'token', v_sub.provider_email_token, 'renews', v_sub.status IN ('active', 'attention'));
+END $$;
+REVOKE ALL ON FUNCTION public.settle_refund(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.settle_refund(UUID) TO service_role;
+
+-- The result of an inspection. The first version waited for statuses that do not exist, so nobody was ever told.
+CREATE OR REPLACE FUNCTION private.on_verification_change() RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, private, pg_temp AS $$
+DECLARE v_owner UUID; v_title TEXT;
+BEGIN
+  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN RETURN NULL; END IF;
+  PERFORM private.audit('home_check_' || NEW.status, 'verification_request', NEW.id, jsonb_build_object('notes', NEW.decision_notes));
+  SELECT owner_user_id, title INTO v_owner, v_title FROM public.listings WHERE id = NEW.listing_id;
+  IF NEW.status = 'verified' THEN
+    PERFORM private.notify(v_owner, 'home_check', '"' || v_title || '" passed its inspection', 'Renters now see the Inspected badge on this home.', '/lister/listings/' || NEW.listing_id, 'See the listing');
+  ELSIF NEW.status = 'rejected' THEN
+    PERFORM private.notify(v_owner, 'home_check', 'Something to fix at "' || v_title || '"', COALESCE(NULLIF(NEW.decision_notes, ''), 'Open the listing to see what we found.'), '/lister/listings/' || NEW.listing_id || '/inspection', 'See what to fix');
+  END IF;
+  RETURN NULL;
+END $$;

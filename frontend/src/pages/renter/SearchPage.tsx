@@ -10,12 +10,12 @@ import { Box, Btn, Chips, Field, Grid, Head, Mut, Note, Page, Row, Select, Stack
 const TYPES = [['flat_apartment', 'Flat'], ['self_contain', 'Self-contain'], ['duplex', 'Duplex'], ['bungalow', 'Bungalow'], ['shop', 'Shop'], ['office_space', 'Office'], ['warehouse', 'Warehouse'], ['land', 'Land']].map(([value, label]) => ({ value, label }));
 const RENTS = [200000, 400000, 600000, 1000000, 1500000, 2500000, 5000000].map((n) => ({ value: String(n), label: naira(n) }));
 const NAMES: Record<string, (v: string) => string> = {
-  q: (v) => `“${v}”`, area: (v) => v, type: (v) => TYPES.find((t) => t.value === v)?.label || v, max: (v) => `Up to ${naira(Number(v))}`, beds: (v) => `${v} or more bedrooms`, inspected: () => 'Inspected', dry: () => 'Never flooded', water: () => 'Borehole', prepaid: () => 'Own prepaid meter', kind: (v) => (v === 'commercial' ? 'Shops and offices' : 'Homes only')
+  q: (v) => `“${v}”`, area: (v) => v.split(',').join(' or '), type: (v) => v.split(',').map((x) => TYPES.find((t) => t.value === x)?.label || x).join(' or '), max: (v) => `Up to ${naira(Number(v))}`, beds: (v) => `${v} or more bedrooms`, inspected: () => 'Inspected', dry: () => 'Never flooded', water: () => 'Borehole', prepaid: () => 'Own prepaid meter', kind: (v) => (v === 'commercial' ? 'Shops and offices' : 'Homes only')
 };
 const yearly = (l: Listing) => (l.pricePeriod === 'per_month' ? l.price * 12 : l.price);
 const TESTS: Record<string, (l: Listing, v: string) => boolean> = {
   q: (l, v) => v.toLowerCase().split(/\s+/).every((w) => `${l.title} ${l.area} ${l.type} ${l.description} ${l.amenities.join(' ')}`.toLowerCase().includes(w)),
-  area: (l, v) => l.area.toLowerCase() === v.toLowerCase(), type: (l, v) => l.propertyType === v, max: (l, v) => yearly(l) <= Number(v), beds: (l, v) => (l.bedrooms || 0) >= Number(v),
+  area: (l, v) => v.toLowerCase().split(',').includes(l.area.toLowerCase()), type: (l, v) => v.split(',').includes(l.propertyType || ''), max: (l, v) => yearly(l) <= Number(v), beds: (l, v) => (l.bedrooms || 0) >= Number(v),
   inspected: (l) => l.verificationStatus === 'verified', dry: (l) => l.hasFlooded === false, water: (l) => /borehole/i.test(l.water || ''), prepaid: (l) => l.light === 'Own prepaid meter', kind: (l, v) => l.category === v
 };
 const KEYS = Object.keys(TESTS);
@@ -41,24 +41,25 @@ export const SearchPage: React.FC = () => {
   }, [all.data, params]);
   const flip = (k: string) => set({ [k]: params.get(k) ? '' : '1' });
   const yes = (k: string, label: string) => <button key={k} type="button" className="k-chip" aria-pressed={Boolean(params.get(k))} onClick={() => flip(k)}>{label}</button>;
-  const place = params.get('area') || 'Ibadan';
+  const hidden = ['area', 'type', 'max'].filter((k) => params.get(k)).length; // On a phone these sit behind More filters.
+  const place = params.get('area')?.split(',').join(' or ') || 'Ibadan';
 
   if (all.error && !all.data) return <StateView tone="a" icon={WifiOff} title="We could not load homes" text={`${all.error} Your search and filters are still here.`} actions={<><Btn kind="p" busy={all.loading} onClick={() => void all.reload()}>Try again</Btn><Btn to="/account/favorites">See saved homes</Btn></>} />;
   return (
     <>
       <div className="k-sbar"><Page>
         <Stack>
-          <form className="k-search" role="search" onSubmit={(e) => { e.preventDefault(); set({ q: q.trim() }); }}>
+          <form className={`k-search${more ? ' open' : ''}`} role="search" onSubmit={(e) => { e.preventDefault(); set({ q: q.trim() }); }}>
             <Field label="What are you looking for?" type="search" value={q} onChange={(v) => { setQ(v); if (!v) set({ q: '' }); }} placeholder="Bodija, borehole, near UI…" />
-            <Select label="Area" value={params.get('area') || ''} onChange={(v) => set({ area: v })} empty="All of Ibadan" options={[...new Set([...areas, ...(params.get('area') ? [params.get('area') as string] : [])])].map((a) => ({ value: a, label: a }))} />
-            <Select label="Type of home" value={params.get('type') || ''} onChange={(v) => set({ type: v })} empty="Any" options={TYPES} />
+            <Select label="Area" value={params.get('area') || ''} onChange={(v) => set({ area: v })} empty="All of Ibadan" options={[...new Set([...areas, ...(params.get('area') ? [params.get('area') as string] : [])])].map((a) => ({ value: a, label: a.split(',').join(' or ') }))} />
+            <Select label="Type of home" value={params.get('type') || ''} onChange={(v) => set({ type: v })} empty="Any" options={params.get('type')?.includes(',') ? [...TYPES, { value: params.get('type') as string, label: NAMES.type(params.get('type') as string) }] : TYPES} />
             <Select label="Yearly rent, up to" value={params.get('max') || ''} onChange={(v) => set({ max: v })} empty="Any amount" options={RENTS} />
             <Btn kind="p" submit icon={Search}>Search</Btn>
           </form>
           <Row g={8}>
             {yes('inspected', 'Inspected by Rentivo')}{yes('dry', 'Never flooded')}
             <button type="button" className="k-chip" aria-pressed={params.get('kind') === 'commercial'} onClick={() => set({ kind: params.get('kind') === 'commercial' ? '' : 'commercial' })}>Shops and offices</button>
-            <Btn small icon={SlidersHorizontal} onClick={() => setMore(!more)}>{more ? 'Fewer filters' : 'More filters'}</Btn>
+            <Btn small icon={SlidersHorizontal} onClick={() => setMore(!more)}>{more ? 'Fewer filters' : 'More filters'}{!more && hidden > 0 && <span className="k-hid">({hidden})</span>}</Btn>
           </Row>
           {more && <Box><Stack g={16}>
             <div><Mut>Bedrooms</Mut><Chips label="Bedrooms" value={params.get('beds') || ''} onChange={(v) => set({ beds: v })} options={[{ value: '', label: 'Any' }, { value: '1', label: '1 or more' }, { value: '2', label: '2 or more' }, { value: '3', label: '3 or more' }, { value: '4', label: '4 or more' }]} /></div>
@@ -71,7 +72,7 @@ export const SearchPage: React.FC = () => {
           action={homes.length > 1 && <Select label="Sort by" value={sort} onChange={(v) => set({ sort: v === 'new' ? '' : v })} options={[{ value: 'new', label: 'Newest first' }, { value: 'low', label: 'Lowest rent' }, { value: 'high', label: 'Highest rent' }]} />} />
         {saved.error && <Note tone="r" title="That was not saved">{saved.error}</Note>}
         {!all.data ? <div className="k-load" role="status" aria-label="Loading homes"><i /><i /><i /><i /></div> : homes.length ? <>
-          <Grid min={260}>{homes.slice(0, shownCount).map((h) => <HomeCard key={h.id} home={h} saved={saved.has(h.id)} onSave={() => saved.toggle(h.id)} />)}</Grid>
+          <Grid min={260} keep>{homes.slice(0, shownCount).map((h) => <HomeCard key={h.id} home={h} saved={saved.has(h.id)} onSave={() => saved.toggle(h.id)} />)}</Grid>
           {homes.length > shownCount && <Btn onClick={() => setShownCount((n) => n + 24)}>Show more homes</Btn>}
         </> : on.length ? <Stack g={16}>
           <Box><h2>Nothing matches all of that yet</h2><Mut>Take one off to see more.</Mut>

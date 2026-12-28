@@ -164,3 +164,8 @@ p { color: var(--color-text-muted); }
   background: rgba(0, 0, 82, 0.28);
 }
 
+
+/* Below 16px, iPhones zoom the page when a field is tapped. */
+@media (max-width: 768px) {
+  input[type="text"], input[type="email"], input[type="tel"], input[type="number"], input[type="password"], select, textarea { font-size: 16px !important; }
+}

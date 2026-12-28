@@ -296,23 +296,6 @@ export const IBADAN_AREAS = [
 export type RentalGoal = 'relocating' | 'upgrading' | 'work_proximity' | 'student' | 'family';
 export type MoveInTimeline = 'immediate' | 'within_2_weeks' | 'this_month' | 'exploring';
 
-export interface RenterProfile {
-  id?: string;
-  userId?: string;
-  rentalGoal: RentalGoal | string;
-  preferredAreas: string[];
-  propertyTypes: string[];
-  budgetMin: number;
-  budgetMax: number;
-  bedrooms?: number | null;
-  moveInTimeline: MoveInTimeline | string;
-  mustHaves: string[];
-  onboardingCompleted: boolean;
-  onboardingSkipped?: boolean;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
 export type AdminRoleTier = 'admin' | 'super_admin' | 'auditor';
 
 export interface AdminInvitation {

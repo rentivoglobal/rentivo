@@ -62,5 +62,6 @@ export const billingService = {
     if (error) throw error;
     return data as unknown as Payment[];
   },
-  async refund(transactionId: string, reason: string): Promise<void> { await call('paystack-refund', { transactionId, reason }, 'The refund did not go through.'); sendWaitingEmails(); }
+  /** Returns anything the team still has to do by hand. */
+  async refund(transactionId: string, reason: string): Promise<string> { const r = await call<{ note?: string }>('paystack-refund', { transactionId, reason }, 'The refund did not go through.'); sendWaitingEmails(); return r.note || ''; }
 };

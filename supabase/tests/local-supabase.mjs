@@ -109,6 +109,18 @@ http.createServer(async (req, res) => {
       const id = data.password === 'password1' && sql(`select id from auth.users where lower(email)=lower('${String(data.email).replace(/'/g, "''")}')`);
       return id ? send(200, session(id)) : send(400, { code: 400, error_code: 'invalid_credentials', msg: 'Invalid login credentials' });
     }
+    // New accounts: the code is always 123456.
+    if (p === '/auth/v1/signup') {
+      const data = JSON.parse(body || '{}'), q = (v) => String(v).replace(/'/g, "''");
+      if (sql(`select id from auth.users where lower(email)=lower('${q(data.email)}')`)) return send(200, { id: crypto.randomUUID(), email: data.email, identities: [] });
+      const id = sql(`insert into auth.users(id,email,raw_user_meta_data) values (gen_random_uuid(),'${q(data.email)}','${q(JSON.stringify(data.data || {}))}') returning id`).split('\n')[0];
+      return send(200, { id, email: data.email, identities: [{ id }] });
+    }
+    if (p === '/auth/v1/verify') {
+      const data = JSON.parse(body || '{}');
+      const id = data.token === '123456' && sql(`select id from auth.users where lower(email)=lower('${String(data.email).replace(/'/g, "''")}')`);
+      return id ? send(200, session(id)) : send(403, { code: 403, error_code: 'otp_expired', msg: 'Token has expired or is invalid' });
+    }
     if (p === '/auth/v1/user') { const c = claimsOf(token), u = c?.sub && userOf(c.sub); return u ? send(200, u) : send(401, { msg: 'Invalid' }); }
     if (p.startsWith('/auth/v1/')) return send(200, {});
     if (p.startsWith('/storage/v1/object/')) {
