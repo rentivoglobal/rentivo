@@ -1,426 +1,97 @@
-import { User, AdminInvitation, AdminRoleTier } from '../types';
-import { isLiveBackend, APP_URL } from '../lib/config';
-import { supabase } from '../lib/supabase';
-import { localStore } from './localStore';
+import type { AdminInvitation, AdminRoleTier, User } from '../types';
+import { APP_URL } from '../lib/config';
+import { extractEdgeFunctionError, requireSupabase } from '../lib/supabase';
 import { authService } from './authService';
-import { emailNotificationService } from './emailNotificationService';
+
+type Outcome = { success: boolean; error?: string };
+const WEEK = 7 * 24 * 60 * 60 * 1000;
+const said = (err: unknown, fallback: string): Outcome => ({ success: false, error: err instanceof Error ? err.message : (err as { message?: string })?.message || fallback });
 
 function buildInviteUrl(token: string, email: string): string {
-  const base = typeof window !== 'undefined' ? window.location.origin : APP_URL;
-  const inviteUrl = new URL('/admin/invite', base);
-  inviteUrl.searchParams.set('token', token);
-  inviteUrl.searchParams.set('email', email);
-  return inviteUrl.toString();
+  const url = new URL('/admin/invite', APP_URL);
+  url.searchParams.set('token', token);
+  url.searchParams.set('email', email);
+  return url.toString();
+}
+
+async function emailInvite(to: { email: string; name: string; by?: string; role: string; inviteUrl: string; notes?: string }): Promise<string | undefined> {
+  const { data, error } = await requireSupabase().functions.invoke('send-admin-invitation', {
+    body: { recipientEmail: to.email, recipientName: to.name, invitedByName: to.by || 'The Rentivo team', role: to.role, inviteUrl: to.inviteUrl, notes: to.notes, expiresInDays: 7 }
+  });
+  if (error) return extractEdgeFunctionError(error, 'The email could not be sent.');
+  return data?.success && data?.delivered === true ? undefined : data?.error || 'The email service did not confirm that it was delivered.';
 }
 
 export const adminService = {
-  /**
-   * Fetch all active administrators
-   */
   async getAdmins(): Promise<User[]> {
-    if (!isLiveBackend || !supabase) {
-      const users = localStore.getUsers();
-      return Object.values(users).filter(u => u.role === 'admin');
-    }
-
-    try {
-      const { data, error } = await supabase
-        .from('users')
-        .select('*')
-        .eq('role', 'admin')
-        .order('created_at', { ascending: false });
-
-      if (error) {
-        throw error;
-      }
-
-      return (data || []).map(row => ({
-        id: row.id,
-        name: row.full_name || 'Rentivo Admin',
-        email: row.email,
-        phone: row.phone || row.whatsapp || '',
-        role: 'admin' as const,
-        agencyName: row.agency_name || undefined,
-        favorites: [],
-        createdAt: row.created_at
-      }));
-    } catch (err) {
-      console.error('Error fetching admins:', err);
-      throw err;
-    }
+    const { data, error } = await requireSupabase().from('users').select('id, full_name, email, phone, whatsapp, created_at').eq('role', 'admin').order('created_at', { ascending: false });
+    if (error) throw error;
+    return (data || []).map((row) => ({ id: row.id, name: row.full_name || 'Rentivo team', email: row.email, phone: row.phone || row.whatsapp || '', role: 'admin' as const, favorites: [], createdAt: row.created_at }));
   },
 
-  /**
-   * Fetch all admin invitations (pending, accepted, revoked, expired)
-   */
   async getInvitations(): Promise<AdminInvitation[]> {
-    if (!isLiveBackend || !supabase) {
-      return localStore.getAdminInvitations();
-    }
-
-    try {
-      const { data, error } = await supabase
-        .from('admin_invitations')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (error) {
-        throw error;
-      }
-
-      return (data || []).map(row => ({
-        id: row.id,
-        email: row.email,
-        fullName: row.full_name,
-        role: row.role as AdminRoleTier,
-        token: row.token,
-        invitedBy: row.invited_by,
-        invitedByName: row.invited_by_name,
-        notes: row.notes,
-        status: row.status,
-        expiresAt: row.expires_at,
-        acceptedAt: row.accepted_at,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at
-      }));
-    } catch (err) {
-      console.error('Error fetching admin invitations:', err);
-      throw err;
-    }
+    const { data, error } = await requireSupabase().from('admin_invitations').select('*').order('created_at', { ascending: false });
+    if (error) throw error;
+    return (data || []).map((row) => ({
+      id: row.id, email: row.email, fullName: row.full_name, role: row.role as AdminRoleTier, token: row.token, invitedBy: row.invited_by, invitedByName: row.invited_by_name, notes: row.notes,
+      status: row.status, expiresAt: row.expires_at, acceptedAt: row.accepted_at, createdAt: row.created_at, updatedAt: row.updated_at
+    }));
   },
 
-  /**
-   * Create and dispatch a new admin invitation
-   */
-  async createInvitation(input: {
-    email: string;
-    fullName: string;
-    role: AdminRoleTier;
-    notes?: string;
-  }): Promise<{ success: boolean; invitation?: AdminInvitation; inviteUrl?: string; error?: string; emailError?: string }> {
-    const cleanEmail = input.email.trim().toLowerCase();
-    const cleanName = input.fullName.trim();
-
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return { success: false, error: 'Please enter a valid email address.' };
-    }
-    if (!cleanName || cleanName.length < 2) {
-      return { success: false, error: 'Please enter the invitee\'s full name.' };
-    }
-
-    // Check if user is already an active administrator
-    const currentAdmins = await this.getAdmins();
-    if (currentAdmins.some(a => a.email.toLowerCase() === cleanEmail)) {
-      return { success: false, error: 'A team member with this email is already an active Administrator.' };
-    }
-
-    const currentAdminUser = authService.getCurrentUser();
-    const token = crypto.randomUUID ? crypto.randomUUID() : `inv-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-    const inviteUrl = buildInviteUrl(token, cleanEmail);
-
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-    const newInvitation: AdminInvitation = {
-      id: localStore.createId('inv'),
-      email: cleanEmail,
-      fullName: cleanName,
-      role: input.role || 'admin',
-      token,
-      invitedBy: currentAdminUser?.id,
-      invitedByName: currentAdminUser?.name || 'Rentivo Admin',
-      notes: input.notes?.trim() || undefined,
-      status: 'pending',
-      expiresAt,
-      createdAt: new Date().toISOString()
-    };
-
-    let emailError: string | undefined;
-
-    if (isLiveBackend) {
-      if (!supabase) return { success: false, error: 'Supabase is not configured.' };
-      try {
-        const { data, error } = await supabase
-          .from('admin_invitations')
-          .insert({
-            email: cleanEmail,
-            full_name: cleanName,
-            role: input.role || 'admin',
-            token,
-            invited_by: currentAdminUser?.id,
-            invited_by_name: currentAdminUser?.name || 'Rentivo Admin',
-            notes: input.notes?.trim() || null,
-            status: 'pending',
-            expires_at: expiresAt
-          })
-          .select()
-          .single();
-
-        if (error) {
-          console.error('Supabase admin_invitations insert error:', error);
-          return { success: false, error: `Could not save invitation: ${error.message}` };
-        }
-        if (!data) return { success: false, error: 'Invitation was not saved.' };
-        newInvitation.id = data.id;
-      } catch (err) {
-        console.warn('Exception writing invitation to Supabase:', err);
-        const message = err instanceof Error ? err.message : 'Unexpected database error.';
-        return { success: false, error: `Could not save invitation: ${message}` };
-      }
-    } else {
-      localStore.saveAdminInvitation(newInvitation);
-    }
-
-    // Dispatch invitation email via Brevo / Edge Function pipeline
+  /** The invitation is kept even when its email fails: `emailError` says so, and `inviteUrl` can be sent by hand. */
+  async createInvitation(input: { email: string; fullName: string; role: AdminRoleTier; notes?: string }): Promise<Outcome & { inviteUrl?: string; emailError?: string }> {
+    const email = input.email.trim().toLowerCase();
+    const name = input.fullName.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { success: false, error: 'Enter a valid email address.' };
+    if (name.length < 2) return { success: false, error: 'Enter their full name.' };
     try {
-      const emailRes = await emailNotificationService.sendAdminInvitationEmail({
-        recipientEmail: cleanEmail,
-        recipientName: cleanName,
-        invitedByName: currentAdminUser?.name || 'Rentivo Operations',
-        role: input.role,
-        inviteUrl,
-        notes: input.notes?.trim()
+      if ((await this.getAdmins()).some((a) => a.email.toLowerCase() === email)) return { success: false, error: 'This person is already in the team.' };
+      const me = authService.getCurrentUser();
+      const token = crypto.randomUUID();
+      const inviteUrl = buildInviteUrl(token, email);
+      const notes = input.notes?.trim() || undefined;
+      const { error } = await requireSupabase().from('admin_invitations').insert({
+        email, full_name: name, role: input.role, token, invited_by: me?.id, invited_by_name: me?.name || 'Rentivo', notes: notes || null, status: 'pending', expires_at: new Date(Date.now() + WEEK).toISOString()
       });
-
-      if (!emailRes.success) {
-        emailError = emailRes.error || 'Email dispatch failed';
-      }
-    } catch (err: any) {
-      emailError = err?.message || 'Email delivery exception';
+      if (error) throw error;
+      return { success: true, inviteUrl, emailError: await emailInvite({ email, name, by: me?.name, role: input.role, inviteUrl, notes }) };
+    } catch (err) {
+      return said(err, 'The invitation could not be saved.');
     }
-
-    return {
-      success: true,
-      invitation: newInvitation,
-      inviteUrl,
-      emailError
-    };
   },
 
-  /**
-   * Resend an invitation email and refresh its 7-day expiration
-   */
-  async resendInvitation(invitationId: string): Promise<{ success: boolean; inviteUrl?: string; error?: string }> {
-    const invitations = await this.getInvitations();
-    const inv = invitations.find(i => i.id === invitationId);
-    if (!inv) return { success: false, error: 'Invitation not found.' };
-
-    const newExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-    const inviteUrl = buildInviteUrl(inv.token, inv.email);
-
-    if (isLiveBackend) {
-      if (!supabase) return { success: false, error: 'Supabase is not configured.' };
-      try {
-        const { data, error } = await supabase
-          .from('admin_invitations')
-          .update({
-            expires_at: newExpiresAt,
-            status: 'pending',
-            updated_at: new Date().toISOString()
-          })
-          .eq('id', invitationId)
-          .select('id')
-          .maybeSingle();
-        if (error) return { success: false, error: `Could not refresh invitation: ${error.message}` };
-        if (!data) return { success: false, error: 'Invitation was not found.' };
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Unexpected database error.';
-        return { success: false, error: `Could not refresh invitation: ${message}` };
-      }
-    } else {
-      localStore.updateAdminInvitation(invitationId, { expiresAt: newExpiresAt, status: 'pending' });
+  async resendInvitation(id: string): Promise<Outcome & { inviteUrl?: string }> {
+    try {
+      const inv = (await this.getInvitations()).find((i) => i.id === id);
+      if (!inv) return { success: false, error: 'This invitation is no longer there.' };
+      const inviteUrl = buildInviteUrl(inv.token, inv.email);
+      const { error } = await requireSupabase().from('admin_invitations').update({ expires_at: new Date(Date.now() + WEEK).toISOString(), status: 'pending', updated_at: new Date().toISOString() }).eq('id', id);
+      if (error) throw error;
+      const emailError = await emailInvite({ email: inv.email, name: inv.fullName, by: inv.invitedByName, role: inv.role, inviteUrl, notes: inv.notes });
+      return emailError ? { success: false, inviteUrl, error: `The link works for 7 more days, but the email was not sent: ${emailError}` } : { success: true, inviteUrl };
+    } catch (err) {
+      return said(err, 'The invitation could not be sent again.');
     }
-
-    // Send email again
-    const emailRes = await emailNotificationService.sendAdminInvitationEmail({
-      recipientEmail: inv.email,
-      recipientName: inv.fullName,
-      invitedByName: inv.invitedByName || 'Rentivo Operations',
-      role: inv.role,
-      inviteUrl,
-      notes: inv.notes
-    });
-
-    if (!emailRes.success) {
-      return { success: false, inviteUrl, error: `Invitation link refreshed, but the email was not sent: ${emailRes.error}` };
-    }
-
-    return { success: true, inviteUrl };
   },
 
-  async deleteInvitation(invitationId: string): Promise<{ success: boolean; error?: string }> {
-    if (isLiveBackend) {
-      if (!supabase) return { success: false, error: 'Supabase is not configured.' };
-      const { data, error } = await supabase
-        .from('admin_invitations')
-        .delete()
-        .eq('id', invitationId)
-        .select('id')
-        .maybeSingle();
-      if (error) return { success: false, error: error.message };
-      if (!data) return { success: false, error: 'Invitation not found.' };
-      return { success: true };
-    }
+  async deleteInvitation(id: string): Promise<Outcome> {
+    const { error } = await requireSupabase().from('admin_invitations').delete().eq('id', id);
+    return error ? said(error, 'The invitation could not be cancelled.') : { success: true };
+  },
 
-    localStore.deleteAdminInvitation(invitationId);
+  async removeAdmin(id: string): Promise<Outcome> {
+    if (authService.getCurrentUser()?.id === id) return { success: false, error: 'You cannot remove yourself.' };
+    const { data, error } = await requireSupabase().rpc('admin_remove_user', { p_user_id: id });
+    if (error || !data?.success) return said(error || { message: data?.error }, 'This person could not be removed.');
     return { success: true };
   },
 
-  /**
-   * Revoke a pending invitation so it can no longer be used
-   */
-  async revokeInvitation(invitationId: string): Promise<{ success: boolean; error?: string }> {
-    if (isLiveBackend && supabase) {
-      try {
-        const { error } = await supabase
-          .from('admin_invitations')
-          .update({
-            status: 'revoked',
-            updated_at: new Date().toISOString()
-          })
-          .eq('id', invitationId);
-
-        if (error) return { success: false, error: error.message };
-      } catch (err: any) {
-        return { success: false, error: err?.message || 'Failed to revoke invitation' };
-      }
-    }
-    localStore.updateAdminInvitation(invitationId, { status: 'revoked' });
-    return { success: true };
-  },
-
-  /**
-   * Remove administrator privileges from a user
-   */
-  async removeAdmin(adminUserId: string): Promise<{ success: boolean; error?: string }> {
-    const currentUser = authService.getCurrentUser();
-    if (currentUser?.id === adminUserId) {
-      return { success: false, error: 'You cannot revoke your own administrator account.' };
-    }
-
-    if (isLiveBackend) {
-      if (!supabase) return { success: false, error: 'Supabase is not configured.' };
-      try {
-        const { data, error } = await supabase.rpc('admin_remove_user', { p_user_id: adminUserId });
-        if (error) return { success: false, error: error.message };
-        if (!data?.success) return { success: false, error: data?.error || 'Failed to remove administrator access.' };
-        return { success: true };
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to remove administrator.';
-        return { success: false, error: message };
-      }
-    }
-
-    // Update in localStore
-    const users = localStore.getUsers();
-    if (users[adminUserId]) {
-      users[adminUserId].role = 'tenant';
-      localStore.saveUsers(users);
-    }
-
-    return { success: true };
-  },
-
-  /**
-   * Public lookup to verify an invitation token before acceptance
-   */
-  async verifyInvitationToken(token: string): Promise<{
-    valid: boolean;
-    invitation?: {
-      email: string;
-      fullName: string;
-      role: AdminRoleTier;
-      invitedByName?: string;
-      notes?: string;
-      expiresAt: string;
-    };
-    error?: string;
-  }> {
-    if (!token) return { valid: false, error: 'Invitation link is missing token.' };
-
-    if (isLiveBackend && supabase) {
-      try {
-        const { data, error } = await supabase.rpc('get_admin_invitation_by_token', { p_token: token });
-        if (error) {
-          console.warn('RPC get_admin_invitation_by_token error, falling back to direct query:', error);
-        } else if (data) {
-          if (!data.success) {
-            return { valid: false, error: data.error };
-          }
-          return {
-            valid: true,
-            invitation: {
-              email: data.email,
-              fullName: data.full_name,
-              role: data.role,
-              invitedByName: data.invited_by_name,
-              notes: data.notes,
-              expiresAt: data.expires_at
-            }
-          };
-        }
-
-        // Direct select fallback
-        const { data: invRow, error: selectErr } = await supabase
-          .from('admin_invitations')
-          .select('*')
-          .eq('token', token)
-          .maybeSingle();
-
-        if (selectErr || !invRow) {
-          return { valid: false, error: 'Invalid or expired invitation token.' };
-        }
-
-        if (invRow.status === 'accepted') {
-          return { valid: false, error: 'This invitation has already been accepted.' };
-        }
-        if (invRow.status === 'revoked') {
-          return { valid: false, error: 'This invitation has been revoked by an administrator.' };
-        }
-        if (new Date(invRow.expires_at).getTime() < Date.now()) {
-          return { valid: false, error: 'This invitation has expired. Please request a new invite.' };
-        }
-
-        return {
-          valid: true,
-          invitation: {
-            email: invRow.email,
-            fullName: invRow.full_name,
-            role: invRow.role as AdminRoleTier,
-            invitedByName: invRow.invited_by_name,
-            notes: invRow.notes,
-            expiresAt: invRow.expires_at
-          }
-        };
-      } catch (err: any) {
-        console.error('Error verifying token on Supabase:', err);
-      }
-    }
-
-    // LocalStore check
-    const localInv = localStore.getAdminInvitationByToken(token);
-    if (!localInv) {
-      return { valid: false, error: 'Invalid invitation link.' };
-    }
-    if (localInv.status === 'accepted') {
-      return { valid: false, error: 'This invitation has already been accepted.' };
-    }
-    if (localInv.status === 'revoked') {
-      return { valid: false, error: 'This invitation has been revoked.' };
-    }
-    if (new Date(localInv.expiresAt).getTime() < Date.now()) {
-      return { valid: false, error: 'This invitation has expired.' };
-    }
-
-    return {
-      valid: true,
-      invitation: {
-        email: localInv.email,
-        fullName: localInv.fullName,
-        role: localInv.role,
-        invitedByName: localInv.invitedByName,
-        notes: localInv.notes,
-        expiresAt: localInv.expiresAt
-      }
-    };
+  async verifyInvitationToken(token: string): Promise<{ valid: boolean; error?: string; invitation?: { email: string; fullName: string; role: AdminRoleTier; invitedByName?: string; notes?: string; expiresAt: string } }> {
+    if (!token) return { valid: false, error: 'This link is not complete. Open it again from the email.' };
+    const { data, error } = await requireSupabase().rpc('get_admin_invitation_by_token', { p_token: token });
+    if (error) return { valid: false, error: 'We could not check this invitation. Check your internet and open the link again.' };
+    if (!data?.success) return { valid: false, error: data?.error || 'This invitation is not valid.' };
+    return { valid: true, invitation: { email: data.email, fullName: data.full_name, role: data.role, invitedByName: data.invited_by_name, notes: data.notes, expiresAt: data.expires_at } };
   },
 
   /**
@@ -436,44 +107,11 @@ export const adminService = {
       return { success: false, error: verification.error || 'Invalid invitation.' };
     }
 
-    const { email, fullName, role } = verification.invitation;
+    const { email, fullName } = verification.invitation;
     const finalName = input.fullName?.trim() || fullName;
     const phone = input.phone?.trim() || '';
 
-    if (!isLiveBackend || !supabase) {
-      // Mock / Offline mode acceptance
-      const users = localStore.getUsers();
-      let matched = Object.values(users).find(u => u.email.toLowerCase() === email.toLowerCase());
-      if (!matched) {
-        matched = {
-          id: localStore.createId('usr'),
-          name: finalName,
-          email,
-          phone,
-          role: 'admin',
-          favorites: [],
-          createdAt: new Date().toISOString()
-        };
-      } else {
-        matched.role = 'admin';
-        matched.name = finalName;
-        if (phone) matched.phone = phone;
-      }
-      users[matched.id] = matched;
-      localStore.saveUsers(users);
-      localStore.setSession(matched);
-
-      const localInv = localStore.getAdminInvitationByToken(token);
-      if (localInv) {
-        localStore.updateAdminInvitation(localInv.id, {
-          status: 'accepted',
-          acceptedAt: new Date().toISOString()
-        });
-      }
-      return { success: true };
-    }
-
-    // Live Supabase Backend
+    const supabase = requireSupabase();
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       let userId = sessionData.session?.user?.id;
@@ -549,9 +187,8 @@ export const adminService = {
       await authService.getSessionUser();
 
       return { success: true };
-    } catch (err: any) {
-      console.error('Accept invitation error:', err);
-      return { success: false, error: err?.message || 'Failed to accept invitation' };
+    } catch (err) {
+      return said(err, 'The invitation could not be accepted.');
     }
   }
 };

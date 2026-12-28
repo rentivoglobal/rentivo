@@ -1,7 +1,4 @@
-/**
- * Clean slug utilities for Rentivo properties
- * Generates SEO-friendly, clean slugs directly from listing titles with NO trailing numbers or IDs.
- */
+/** Web addresses for homes. The id at the end keeps two homes with the same title apart. */
 
 export function slugifyPropertyTitle(title: string): string {
   if (!title) return '';
@@ -14,6 +11,8 @@ export function slugifyPropertyTitle(title: string): string {
 }
 
 export function getListingPath(listing: { title: string; id?: string }): string {
-  const slug = slugifyPropertyTitle(listing.title);
-  return slug ? `/property/${slug}` : (listing.id ? `/listings/${listing.id}` : '/search');
+  const slug = slugifyPropertyTitle(listing.title) || 'home';
+  return listing.id ? `/property/${slug}-${listing.id}` : `/property/${slug}`;
 }
+
+export const listingIdFrom = (address: string): string | null => address.match(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i)?.[0] || null;

@@ -1,97 +1,69 @@
-import { ReportItem } from '../types';
-import { isLiveBackend } from '../lib/config';
-import { supabase } from '../lib/supabase';
-import { localStore } from './localStore';
-import { listingsService } from './listingsService';
-import { authService } from './authService';
+import { requireSupabase } from '../lib/supabase';
+import { sendWaitingEmails } from './notificationsService';
+import type { Paper } from './papersService';
 
-const REASON_TO_DB: Record<ReportItem['reason'], string> = {
-  'Already Rented': 'already_rented',
-  'Price Changed': 'inflated_price',
-  'Misleading Photos': 'misleading_photos',
-  'Suspected Fraud': 'fake_listing',
-  Other: 'other'
-};
+export type ReportReason = 'already_taken' | 'different_rent' | 'wrong_photos' | 'asked_to_pay' | 'other';
+export const REPORT_REASONS: Array<{ value: ReportReason; label: string; sub?: string }> = [
+  { value: 'already_taken', label: 'It is already taken' },
+  { value: 'different_rent', label: 'The rent is different from what is shown' },
+  { value: 'wrong_photos', label: 'The photos are not of this home' },
+  { value: 'asked_to_pay', label: 'Someone asked me to pay before viewing', sub: 'Tell us straight away. Do not pay.' },
+  { value: 'other', label: 'Something else' }
+];
+// Older reports used other words for the same things.
+const OLD_REASONS: Record<string, string> = { already_rented: 'It is already taken', inflated_price: 'The rent is different from what is shown', misleading_photos: 'The photos are not of this home', fake_listing: 'The listing may be fake' };
+export const reasonLabel = (reason: string) => REPORT_REASONS.find((r) => r.value === reason)?.label || OLD_REASONS[reason] || 'Something else';
 
-const DB_TO_REASON: Record<string, ReportItem['reason']> = {
-  already_rented: 'Already Rented',
-  inflated_price: 'Price Changed',
-  misleading_photos: 'Misleading Photos',
-  fake_listing: 'Suspected Fraud',
-  other: 'Other'
-};
+export interface MyReport { id: string; listing_title: string; listing_area: string; reason: string; details: string | null; status: string; outcome: 'confirmed' | 'not_confirmed' | null; reply: string; created_at: string; resolved_at: string | null }
+export interface TeamReport {
+  id: string; listing_id: string | null; listing_title: string; listing_area: string; reason: string; details: string | null; status: 'pending' | 'investigating' | 'resolved' | 'dismissed'; outcome: 'confirmed' | 'not_confirmed' | null;
+  evidence_path: string | null; evidence_name: string | null; reply_to_reporter: string; created_at: string; resolved_at: string | null; lister_user_id: string | null; assigned_to: string | null;
+  reporter: { full_name: string; email: string } | null; lister: { full_name: string; email: string; phone: string; is_active: boolean; created_at: string } | null; assignee: { full_name: string } | null;
+}
+export type ReportAction = 'take' | 'reply' | 'pause_listing' | 'close_confirmed' | 'close_not_confirmed';
+
+const TEAM_SELECT = `*, reporter:users!reports_reporter_user_id_fkey(full_name, email), lister:users!reports_lister_user_id_fkey(full_name, email, phone, is_active, created_at), assignee:users!reports_assigned_to_fkey(full_name)`;
 
 export const reportsService = {
-  getReports(): ReportItem[] {
-    return localStore.getReports();
-  },
-
-  async loadReports(): Promise<ReportItem[]> {
-    if (!isLiveBackend || !supabase) return localStore.getReports();
-    const { data, error } = await supabase.from('reports').select('*').order('created_at', { ascending: false });
+  async submit(listingId: string, reason: ReportReason, details: string, evidence?: Paper): Promise<string> {
+    const { data, error } = await requireSupabase().rpc('submit_report', { p_listing_id: listingId, p_reason: reason, p_details: details, p_evidence_path: evidence?.path || null, p_evidence_name: evidence?.name || null });
     if (error) throw error;
-    const listings = await listingsService.getListings();
-    return (data || []).map((row) => {
-      const listing = listings.find((l) => l.id === row.listing_id);
-      return {
-        id: row.id,
-        listingId: row.listing_id,
-        listingTitle: listing?.title || 'Listing',
-        listingArea: listing?.area || '',
-        listingPhoto: listing?.photos[0] || '',
-        listerName: listing?.lister.fullName || '',
-        listerPhone: '',
-        reason: DB_TO_REASON[row.reason] || 'Other',
-        details: row.details || undefined,
-        reportedAt: new Date(row.created_at).toLocaleString(),
-        status: row.status
-      } as ReportItem;
-    });
+    sendWaitingEmails();
+    return data as string;
   },
-
-  getActiveReportsCount(): number {
-    return this.getReports().filter((r) => r.status === 'pending' || r.status === 'investigating').length;
+  async mine(id: string): Promise<MyReport | null> {
+    const { data, error } = await requireSupabase().rpc('get_my_reports');
+    if (error) throw error;
+    return (data as MyReport[]).find((r) => r.id === id) || null;
   },
-
-  submitReport(newReportData: Omit<ReportItem, 'id' | 'reportedAt' | 'status'>): ReportItem {
-    const report: ReportItem = {
-      ...newReportData,
-      listerPhone: '',
-      id: localStore.createId('rep'),
-      reportedAt: 'Just now',
-      status: 'pending'
-    };
-    const reports = localStore.getReports();
-    reports.unshift(report);
-    localStore.saveReports(reports);
-
-    if (isLiveBackend && supabase) {
-      const user = authService.getCurrentUser();
-      void supabase.from('reports').insert({
-        listing_id: newReportData.listingId,
-        reporter_user_id: user?.id || null,
-        reason: REASON_TO_DB[newReportData.reason],
-        details: newReportData.details,
-        status: 'pending'
-      });
-    }
-    return report;
+  async list(): Promise<TeamReport[]> {
+    const { data, error } = await requireSupabase().from('reports').select(TEAM_SELECT).order('created_at', { ascending: false }).limit(1000);
+    if (error) throw error;
+    return data as unknown as TeamReport[];
   },
-
-  updateReportStatus(id: string, status: ReportItem['status']): ReportItem | undefined {
-    const reports = localStore.getReports();
-    const report = reports.find((r) => r.id === id);
-    if (report) {
-      report.status = status;
-      localStore.saveReports(reports);
-    }
-    if (isLiveBackend && supabase) {
-      void supabase.from('reports').update({ status, resolved_at: status === 'resolved' || status === 'dismissed' ? new Date().toISOString() : null }).eq('id', id);
-    }
-    return report;
+  async detail(id: string): Promise<{ report: TeamReport; listingStatus: string | null; liveListings: number; earlier: number } | null> {
+    const db = requireSupabase();
+    const { data, error } = await db.from('reports').select(TEAM_SELECT).eq('id', id).maybeSingle();
+    if (error) throw error;
+    if (!data) return null;
+    const report = data as unknown as TeamReport;
+    const [listing, live, earlier] = await Promise.all([
+      report.listing_id ? db.from('listings').select('status').eq('id', report.listing_id).maybeSingle() : null,
+      report.lister_user_id ? db.from('listings').select('id', { count: 'exact', head: true }).eq('owner_user_id', report.lister_user_id).eq('status', 'active') : null,
+      report.lister_user_id ? db.from('reports').select('id', { count: 'exact', head: true }).eq('lister_user_id', report.lister_user_id).lt('created_at', report.created_at) : null
+    ]);
+    const failed = listing?.error || live?.error || earlier?.error;
+    if (failed) throw failed;
+    return { report, listingStatus: (listing?.data?.status as string | undefined) || null, liveListings: live?.count || 0, earlier: earlier?.count || 0 };
   },
-
-  dismissReport(id: string): void {
-    this.updateReportStatus(id, 'dismissed');
+  async act(id: string, action: ReportAction, message = ''): Promise<void> {
+    const { error } = await requireSupabase().rpc('admin_update_report', { p_report_id: id, p_action: action, p_message: message });
+    if (error) throw error;
+    sendWaitingEmails();
+  },
+  async unpauseListing(listingId: string): Promise<void> {
+    const { error } = await requireSupabase().rpc('admin_unpause_listing', { p_listing_id: listingId });
+    if (error) throw error;
+    sendWaitingEmails();
   }
 };

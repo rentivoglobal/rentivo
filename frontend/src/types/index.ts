@@ -58,7 +58,7 @@ export interface ListerContact {
   avatarUrl?: string;
   memberSince: string;
   activeListingsCount: number;
-  responseRate: string;
+  responseRate?: string;
   exactAddress?: string;
 }
 
@@ -102,8 +102,13 @@ export interface Listing {
   createdAt: string;
   isAvailable: boolean;
   isApproved?: boolean;
-  moderationStatus?: 'pending_approval' | 'pending_review' | 'active' | 'rejected' | 'delisted';
+  moderationStatus?: 'draft' | 'pending_approval' | 'active' | 'unavailable' | 'suspended' | 'rejected' | 'removed';
   moderationNotes?: string;
+  verifiedAt?: string; confirmedAt?: string; featured?: boolean; promotedUntil?: string; pausedReason?: string; keepOnFree?: boolean; askedToConfirm?: boolean; rejectionReason?: string; updatedAt?: string;
+  /** Exactly as stored, for the listing form. */
+  propertyType?: string;
+  deposit?: number; agreement?: number; serviceCharge?: number;
+  water?: string; light?: string; lightHours?: string; hasFlooded?: boolean; availableFrom?: string;
 }
 
 export interface AccessRequest {

@@ -1,0 +1,23 @@
+export const NIGERIAN_BANKS: Array<{ name: string; code: string; isPopular?: boolean }> = [
+  { name: 'Zenith Bank', code: '057', isPopular: true },
+  { name: 'Guaranty Trust Bank (GTBank)', code: '058', isPopular: true },
+  { name: 'Access Bank', code: '044', isPopular: true },
+  { name: 'First Bank of Nigeria', code: '011', isPopular: true },
+  { name: 'United Bank for Africa (UBA)', code: '033', isPopular: true },
+  { name: 'OPay', code: '999992', isPopular: true },
+  { name: 'PalmPay', code: '999991', isPopular: true },
+  { name: 'Kuda Bank', code: '50211', isPopular: true },
+  { name: 'Moniepoint MFB', code: '50515', isPopular: true },
+  { name: 'Stanbic IBTC Bank', code: '221' },
+  { name: 'Fidelity Bank', code: '070' },
+  { name: 'Sterling Bank', code: '232' },
+  { name: 'FCMB', code: '214' },
+  { name: 'Union Bank of Nigeria', code: '032' },
+  { name: 'Wema Bank (ALAT)', code: '035' },
+  { name: 'Polaris Bank', code: '076' },
+  { name: 'Ecobank Nigeria', code: '050' },
+  { name: 'Providus Bank', code: '101' },
+  { name: 'Jaiz Bank', code: '301' },
+  { name: 'Taj Bank', code: '302' },
+  { name: 'Keystone Bank', code: '082' }
+];

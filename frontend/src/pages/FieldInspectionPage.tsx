@@ -224,9 +224,9 @@ export const FieldInspectionPage: React.FC = () => {
           setRepresentativePhone(session.listing.lister.phone);
         }
 
-        // Restore draft from sessionStorage if available
+        // Restore draft from localStorage if available
         try {
-          const draftRaw = sessionStorage.getItem(`rentivo_inspect_draft_${token}`);
+          const draftRaw = localStorage.getItem(`rentivo_inspect_draft_${token}`);
           if (draftRaw) {
             const draft = JSON.parse(draftRaw);
             if (draft.inspectorName) setInspectorName(draft.inspectorName);
@@ -258,7 +258,7 @@ export const FieldInspectionPage: React.FC = () => {
         notes,
         photos
       };
-      sessionStorage.setItem(`rentivo_inspect_draft_${token}`, JSON.stringify(draft));
+      localStorage.setItem(`rentivo_inspect_draft_${token}`, JSON.stringify(draft));
     } catch {
       // ignore
     }
@@ -422,19 +422,16 @@ export const FieldInspectionPage: React.FC = () => {
 
     try {
       const res = await inspectionService.submitInspection(token, dossier);
-      if (!res.success) {
-        throw new Error(res.message || 'Submission failed');
-      }
 
       try {
-        sessionStorage.removeItem(`rentivo_inspect_draft_${token}`);
+        localStorage.removeItem(`rentivo_inspect_draft_${token}`);
       } catch {
         // ignore
       }
 
       setSubmitSuccess(true);
       setTokenStatus('submitted');
-      setSubmittedAt(res.submittedAt || new Date().toISOString());
+      setSubmittedAt(res.submittedAt);
       setSubmittedInspectorName(inspectorName.trim());
       setIsSubmitting(false);
       window.scrollTo({ top: 0, behavior: 'smooth' });

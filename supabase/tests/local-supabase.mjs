@@ -83,7 +83,7 @@ const files = new Map();
 const userOf = (id) => { const row = sql(`select row_to_json(u) from auth.users u where id='${id.replace(/[^0-9a-f-]/gi, '')}'`); return row ? { ...JSON.parse(row), aud: 'authenticated', role: 'authenticated', user_metadata: JSON.parse(row).raw_user_meta_data, app_metadata: {}, email_confirmed_at: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z', identities: [] } : null; };
 const session = (id) => ({ access_token: sign({ sub: id, role: 'authenticated', aud: 'authenticated', session_id: randomUUID() }), token_type: 'bearer', expires_in: 86400, expires_at: Math.floor(Date.now() / 1000) + 86400, refresh_token: id, user: userOf(id) });
 
-const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*', 'Access-Control-Expose-Headers': '*' };
+const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info, x-supabase-api-version, x-retry-count, x-upsert, cache-control, prefer, accept-profile, content-profile, range', 'Access-Control-Allow-Methods': '*', 'Access-Control-Expose-Headers': '*' };
 http.createServer(async (req, res) => {
   const chunks = []; for await (const c of req) chunks.push(c);
   const body = Buffer.concat(chunks), url = new URL(req.url, `http://localhost:${PORT}`), p = url.pathname;
@@ -94,14 +94,14 @@ http.createServer(async (req, res) => {
     if (p.startsWith('/rest/v1')) {
       const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'connection', 'content-length'].includes(k)));
       const r = await realFetch(`http://localhost:${REST}${p.slice(8)}${url.search}`, { method: req.method, headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : body });
-      const h = Object.fromEntries([...r.headers].filter(([k]) => !['transfer-encoding', 'connection', 'content-length'].includes(k)));
+      const h = Object.fromEntries([...r.headers].filter(([k]) => !/^(transfer-encoding|connection|content-length|access-control-.*)$/.test(k)));
       res.writeHead(r.status, { ...h, ...cors }); return res.end(Buffer.from(await r.arrayBuffer()));
     }
     if (p.startsWith('/functions/v1/')) {
       const h = handlers[p.split('/')[3]];
       if (!h) return send(404, { error: 'No such function' });
       const r = await h(new Request(url, { method: req.method, headers: req.headers, body: body.length ? body : undefined }));
-      res.writeHead(r.status, { ...Object.fromEntries(r.headers), ...cors }); return res.end(Buffer.from(await r.arrayBuffer()));
+      res.writeHead(r.status, { ...Object.fromEntries([...r.headers].filter(([k]) => !k.startsWith('access-control-'))), ...cors }); return res.end(Buffer.from(await r.arrayBuffer()));
     }
     if (p === '/auth/v1/token') {
       const data = JSON.parse(body || '{}');

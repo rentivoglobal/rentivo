@@ -30,8 +30,7 @@ export async function uploadToImageKit(file: File, folder = '/rentivo/listings')
   }
 
   if (!imagekitPublicKey) {
-    const url = URL.createObjectURL(file);
-    return { url, fileId: `local-${file.name}-${Date.now()}`, filePath: file.name, thumbnailUrl: url };
+    throw new Error('Photos cannot be added right now. Everything else is saved.');
   }
 
   const auth = await getImageKitAuth();
@@ -60,4 +59,17 @@ export async function uploadToImageKit(file: File, folder = '/rentivo/listings')
     filePath: json.filePath,
     thumbnailUrl: json.thumbnailUrl || json.url
   };
+}
+
+/** Makes a phone photo small enough for a slow connection. Redrawing it also drops the location a phone hides inside. */
+export async function shrinkPhoto(file: File, longest = 2000): Promise<File> {
+  try {
+    const image = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const scale = Math.min(1, longest / Math.max(image.width, image.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(image.width * scale); canvas.height = Math.round(image.height * scale);
+    canvas.getContext('2d')?.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/jpeg', 0.85));
+    return blob ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+  } catch { return file; }
 }

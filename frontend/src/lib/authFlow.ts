@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { User } from '../types';
-import { listerOnboardingService } from '../services/listerOnboardingService';
 
 const AUTH_PATHS = ['/login', '/signup', '/verify', '/forgot-password', '/reset-password', '/auth'];
 
@@ -22,9 +21,9 @@ export function destinationFor(user: User | null | undefined, options: { next?: 
   if (next) return next;
   if (user?.role === 'admin') return '/admin';
   if (user?.role === 'landlord' || user?.role === 'agent') {
-    return listerOnboardingService.getOnboarding(user.id)?.completed ? '/lister' : '/onboarding/lister';
+    return options.isNew ? '/onboarding/lister' : '/lister';
   }
-  return options.isNew ? '/onboarding/renter' : '/account/search';
+  return options.isNew ? '/onboarding/renter' : '/search';
 }
 
 export function withNext(path: string, next: string | null | undefined): string {

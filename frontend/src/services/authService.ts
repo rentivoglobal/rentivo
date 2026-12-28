@@ -1,8 +1,6 @@
 import { User, UserRole } from '../types';
-import { isLiveBackend } from '../lib/config';
 import { supabase } from '../lib/supabase';
 import { APP_URL } from '../lib/config';
-import { localStore, roleFromSignup } from './localStore';
 import { renterProfileService } from './renterProfileService';
 import { AuthFailure, AuthFailureCode, AuthFailureError, failure, toAuthFailure, withTimeout } from '../lib/authErrors';
 import { forgetStoredSession } from '../lib/authStorage';
@@ -130,30 +128,12 @@ async function completeSignIn(userId: string): Promise<AuthResult> {
   return { success: true, user: profile };
 }
 
-function demoVerify(cleanEmail: string, code: string): AuthResult {
-  if (code !== '123456') return fail(failure('code_invalid', { message: 'The demo code is 123456.' }));
-  const matched = Object.values(localStore.getUsers()).find((u) => u.email.toLowerCase() === cleanEmail);
-  const user: User = matched ?? {
-    id: localStore.createId('usr'),
-    name: 'Rentivo Member',
-    email: cleanEmail,
-    phone: '',
-    role: 'tenant',
-    favorites: [],
-    createdAt: new Date().toISOString()
-  };
-  localStore.setSession(user);
-  return { success: true, user };
-}
-
 export const authService = {
   getCurrentUser(): User | null {
-    if (!isLiveBackend) return localStore.getSession();
     return cachedUser;
   },
 
   async getSessionUser(): Promise<User | null> {
-    if (!isLiveBackend) return localStore.getSession();
     if (!supabase) return null;
     const { data } = await supabase.auth.getSession();
     if (!data.session?.user) {
@@ -178,12 +158,6 @@ export const authService = {
     if (!cleanEmail) return invalid('Enter your email address.');
     if (!password) return invalid('Enter your password.');
 
-    if (!isLiveBackend) {
-      const matched = Object.values(localStore.getUsers()).find((u) => u.email.toLowerCase() === cleanEmail);
-      if (!matched) return failWith('invalid_credentials');
-      localStore.setSession(matched);
-      return { success: true, user: matched };
-    }
     const client = supabase;
     if (!client) return failWith('not_configured');
     return guarded(async () => {
@@ -203,7 +177,7 @@ export const authService = {
   }): Promise<AuthResult> {
     // Whitelist allowed public signup roles (strictly prevent admin role escalation)
     const ALLOWED_SIGNUP_ROLES: UserRole[] = ['tenant', 'landlord', 'agent', 'business_renter'];
-    const role: UserRole = ALLOWED_SIGNUP_ROLES.includes(input.role) ? roleFromSignup(input.role) : 'tenant';
+    const role: UserRole = ALLOWED_SIGNUP_ROLES.includes(input.role) ? input.role : 'tenant';
     const cleanEmail = input.email.trim().toLowerCase();
     const cleanName = input.fullName.trim();
     const cleanPhone = input.phone.trim();
@@ -212,26 +186,6 @@ export const authService = {
     const badPassword = passwordProblem(input.password || '');
     if (badPassword) return invalid(badPassword);
 
-    if (!isLiveBackend) {
-      const users = localStore.getUsers();
-      if (Object.values(users).some((u) => u.email.toLowerCase() === cleanEmail)) {
-        return failWith('account_exists');
-      }
-      const user: User = {
-        id: localStore.createId('usr'),
-        name: cleanName,
-        email: cleanEmail,
-        phone: cleanPhone,
-        role,
-        agencyName: input.agencyName?.trim(),
-        favorites: [],
-        createdAt: new Date().toISOString()
-      };
-      users[user.id] = user;
-      localStore.saveUsers(users);
-      localStore.setSession(user);
-      return { success: true, user };
-    }
     const client = supabase;
     if (!client) return failWith('not_configured');
     return guarded(async () => {
@@ -265,7 +219,7 @@ export const authService = {
     const code = token.replace(/\D/g, '');
     if (code.length !== 6) return invalid('Enter all 6 digits of your code.');
     const client = supabase;
-    if (!isLiveBackend || !client) return demoVerify(cleanEmail, code);
+    if (!client) return failWith('not_configured');
     return guarded(async () => {
       // 'email' covers both sign-up and sign-in codes. Trying several types would spend
       // two of the person's limited attempts on every mistake.
@@ -281,7 +235,7 @@ export const authService = {
     const cleanEmail = email.trim().toLowerCase();
     if (!isValidEmail(cleanEmail)) return invalid('Enter a valid email address.');
     const client = supabase;
-    if (!isLiveBackend || !client) return { success: true };
+    if (!client) return failWith('not_configured');
     return guarded(async () => {
       const emailRedirectTo = `${APP_URL}/auth/callback`;
       const { error } = await withTimeout(
@@ -299,7 +253,7 @@ export const authService = {
     const cleanEmail = email.trim().toLowerCase();
     if (!isValidEmail(cleanEmail)) return invalid('Enter a valid email address.');
     const client = supabase;
-    if (!isLiveBackend || !client) return { success: true };
+    if (!client) return failWith('not_configured');
     clearPasswordRecoverySession();
     return guarded(async () => {
       const { error } = await withTimeout(
@@ -311,7 +265,7 @@ export const authService = {
 
   /** Waits for the email link in the address bar to be processed and reports why it failed. */
   async finishLink(): Promise<AuthFailure | null> {
-    if (!isLiveBackend || !supabase) return null;
+    if (!supabase) return null;
     try {
       const { error } = await withTimeout(supabase.auth.initialize());
       return error ? toAuthFailure(error) : null;
@@ -321,7 +275,7 @@ export const authService = {
   },
 
   async hasActiveRecoverySession(): Promise<boolean> {
-    if (!isLiveBackend || !supabase) return Boolean(localStore.getSession());
+    if (!supabase) return false;
     if (typeof window === 'undefined') return false;
     const recoveryRedirect = isPasswordRecoveryRedirect();
     const { data, error } = await withTimeout(supabase.auth.getSession());
@@ -340,9 +294,7 @@ export const authService = {
     const problem = passwordProblem(password);
     if (problem) return invalid(problem);
     const client = supabase;
-    if (!isLiveBackend || !client) {
-      return localStore.getSession() ? { success: true } : failWith('session_expired');
-    }
+    if (!client) return failWith('not_configured');
     return guarded(async () => {
       const { error } = await withTimeout(client.auth.updateUser({ password }));
       if (error) return fail(toAuthFailure(error));
@@ -355,18 +307,6 @@ export const authService = {
 
   // The sign-in email is owned by Supabase Auth, so it is not editable through the profile.
   async updateProfile(name: string, phone: string, extras?: { preferredArea?: string; emailAlerts?: boolean }): Promise<User | null> {
-    if (!isLiveBackend) {
-      const user = localStore.getSession();
-      if (!user) return null;
-      const updated = { ...user, name, phone };
-      localStore.setSession(updated);
-      const users = localStore.getUsers();
-      if (users[user.id]) {
-        users[user.id] = { ...users[user.id], ...updated };
-        localStore.saveUsers(users);
-      }
-      return updated;
-    }
     if (!supabase) return null;
     const { data: sessionData } = await supabase.auth.getSession();
     const userId = sessionData.session?.user.id;
@@ -385,28 +325,9 @@ export const authService = {
     return fetchProfile(userId);
   },
 
-  async listUsers(): Promise<User[]> {
-    if (!isLiveBackend || !supabase) return Object.values(localStore.getUsers());
-    const { data, error } = await supabase.from('users').select('*').order('created_at', { ascending: false });
-    if (error) {
-      console.warn('Failed to list users from Supabase:', error);
-      return [];
-    }
-    return (data || []).map((row) => mapProfile(row as never));
-  },
-
   async logout(): Promise<void> {
     cachedUser = null;
     clearPasswordRecoverySession();
-    if (isLiveBackend && supabase) await endLocalSession();
-    localStore.setSession(null);
-  },
-
-  async adminLogin(_passcode: string): Promise<boolean> {
-    return false;
-  },
-
-  switchRole(_role: UserRole): User {
-    throw new Error('Role switching is disabled. Sign in with the correct account.');
+    if (supabase) await endLocalSession();
   }
 };

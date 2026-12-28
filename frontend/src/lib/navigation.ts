@@ -2,18 +2,18 @@ import { NavigationTab } from '../types';
 
 export const HASH_TO_PATH: Record<string, string> = {
   home: '/',
-  account: '/account/search',
+  account: '/account',
   search: '/search',
   detail: '/search',
-  checkout: '/account/requests',
-  requests: '/account/requests',
+  checkout: '/account/enquiries',
+  requests: '/account/enquiries',
   favorites: '/account/favorites',
   how_it_works: '/how-it-works',
   list_property: '/lister/listings/new',
   terms: '/terms',
   privacy: '/privacy',
-  access_fee_terms: '/access-fee-terms',
-  profile: '/account/search',
+  access_fee_terms: '/costs',
+  profile: '/account',
   reset_password: '/reset-password',
   availability_action: '/availability/action',
   lister: '/lister',
@@ -37,15 +37,15 @@ export function pathForTab(
     case 'home':
       return '/';
     case 'account':
-      return '/account/search';
+      return '/account';
     case 'search':
       return '/search';
     case 'detail':
       return extra?.listingId ? `/listings/${extra.listingId}` : '/search';
     case 'checkout':
-      return '/account/requests';
+      return '/account/enquiries';
     case 'requests':
-      return '/account/requests';
+      return '/account/enquiries';
     case 'favorites':
       return '/account/favorites';
     case 'how_it_works':
@@ -57,16 +57,16 @@ export function pathForTab(
     case 'privacy':
       return '/privacy';
     case 'access_fee_terms':
-      return '/access-fee-terms';
+      return '/costs';
     case 'profile':
-      return '/account/search';
+      return '/account';
     case 'reset_password':
       return '/reset-password';
     case 'availability_action':
       return '/availability/action';
     case 'lister':
       return extra?.listerTab === 'verification'
-        ? '/lister/verification'
+        ? '/lister/listings'
         : extra?.listerTab === 'requests'
           ? '/lister/requests'
           : extra?.listerTab === 'listings'
@@ -97,15 +97,15 @@ export function tabFromPathname(pathname: string): NavigationTab {
     return pathname.endsWith('/request') ? 'checkout' : 'detail';
   }
   if (pathname.startsWith('/requests')) return 'checkout';
-  if (pathname.startsWith('/account/requests')) return 'requests';
+  if (pathname.startsWith('/account/enquiries')) return 'requests';
   if (pathname.startsWith('/account/favorites')) return 'favorites';
   if (pathname.startsWith('/account/profile')) return 'search';
-  if (pathname.startsWith('/account/search')) return 'search';
+  if (pathname.startsWith('/search')) return 'search';
   if (pathname.startsWith('/account')) return 'search';
   if (pathname.startsWith('/how-it-works')) return 'how_it_works';
   if (pathname.startsWith('/terms')) return 'terms';
   if (pathname.startsWith('/privacy')) return 'privacy';
-  if (pathname.startsWith('/access-fee-terms')) return 'access_fee_terms';
+  if (pathname.startsWith('/costs')) return 'access_fee_terms';
   if (pathname.startsWith('/reset-password')) return 'reset_password';
   if (pathname.startsWith('/availability/action')) return 'availability_action';
   if (pathname.startsWith('/lister/listings/new') || /\/lister\/listings\/.+\/edit/.test(pathname)) {
