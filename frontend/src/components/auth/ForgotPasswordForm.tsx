@@ -54,7 +54,7 @@ export const ForgotPasswordForm: React.FC<{ next: string | null }> = ({ next }) 
           tone="info"
           icon={<MailCheck size={28} />}
           title="Check your email"
-          message={<>If <strong>{sentTo}</strong> has a Rentivo account, a reset link is on its way. Open it in this browser.</>}
+          message={<>If <strong>{sentTo}</strong> has a Rentivo account, a reset link is on its way. If it does not, no email is sent.</>}
         >
           <InboxLink email={sentTo} />
           <button type="button" className="auth-btn-outline" disabled={wait > 0 || busy} onClick={() => void send()}>
@@ -64,7 +64,7 @@ export const ForgotPasswordForm: React.FC<{ next: string | null }> = ({ next }) 
         {failure && <FailureNotice failure={failure} wait={wait} />}
         {resent && !failure && <AuthNotice tone="success" title="Sent again">Use the link in the newest email.</AuthNotice>}
         <p className="auth-help">
-          Nothing after a few minutes? Check spam, or{' '}
+          Nothing after a few minutes? Check spam. You may have signed up with another address:{' '}
           <button type="button" className="auth-link-btn" onClick={() => { setSentTo(null); setFailure(null); setResent(false); }}>try a different email</button>.
         </p>
       </>
